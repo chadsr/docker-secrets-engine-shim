@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -142,27 +143,36 @@ func TestServeUntilStopped(t *testing.T) {
 		sigCh := make(chan os.Signal, 1)
 		sigCh <- syscall.SIGTERM
 
-		require.NoError(t, serveUntilStopped(srv, abstract, fs, sigCh, make(chan struct{})))
+		require.NoError(t, serveUntilStopped(srv, abstract, fs, sigCh, make(chan error)))
 		require.Empty(t, socketFiles(t, dir))
 	})
 
-	t.Run("plugin exit is an error", func(t *testing.T) {
+	t.Run("a crashed plugin is an error", func(t *testing.T) {
 		srv, abstract, fs, dir := newStoppedDaemon(t)
-		pluginExited := make(chan struct{})
-		close(pluginExited)
+		pluginEnded := make(chan error, 1)
+		pluginEnded <- errors.New("docker-pass plugin stopped")
 
-		err := serveUntilStopped(srv, abstract, fs, make(chan os.Signal), pluginExited)
+		err := serveUntilStopped(srv, abstract, fs, make(chan os.Signal), pluginEnded)
 		require.EqualError(t, err, "docker-pass plugin stopped")
 		require.Empty(t, socketFiles(t, dir))
 	})
 
-	t.Run("a signal outranks a plugin exit", func(t *testing.T) {
+	// Seen first when systemd's signal to the plugin lands before the daemon's own.
+	t.Run("a signaled plugin is a stop", func(t *testing.T) {
 		srv, abstract, fs, _ := newStoppedDaemon(t)
-		pluginExited := make(chan struct{})
-		close(pluginExited)
-		sigCh := make(chan os.Signal, 1)
-		sigCh <- syscall.SIGTERM
+		pluginEnded := make(chan error, 1)
+		pluginEnded <- nil
 
-		require.NoError(t, serveUntilStopped(srv, abstract, fs, sigCh, pluginExited))
+		require.NoError(t, serveUntilStopped(srv, abstract, fs, make(chan os.Signal), pluginEnded))
 	})
+}
+
+func TestExitCause(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		assert.NoError(t, exitCause(syscall.WaitStatus(sig)), "signal %d", sig)
+	}
+	// wait4 keeps the exit status in the bits above the signal number.
+	for _, ws := range []syscall.WaitStatus{1 << 8, syscall.WaitStatus(syscall.SIGKILL)} {
+		assert.EqualError(t, exitCause(ws), "docker-pass plugin stopped")
+	}
 }

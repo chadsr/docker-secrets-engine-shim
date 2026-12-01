@@ -76,7 +76,7 @@ func daemonMain() {
 		}
 	}()
 
-	pluginExited, err := startPlugin(logger, srv)
+	_, pluginEnded, err := startPlugin(logger, srv)
 	if err != nil {
 		abstractListener.Close()
 		fsListener.Close()
@@ -88,29 +88,22 @@ func daemonMain() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
 	logger.Infof("listening on %s and %s", abstractSock, fsSock)
-	if err := serveUntilStopped(srv, abstractListener, fsListener, sigCh, pluginExited); err != nil {
+	if err := serveUntilStopped(srv, abstractListener, fsListener, sigCh, pluginEnded); err != nil {
 		logger.Fatal(err)
 	}
 }
 
-// serveUntilStopped returns nil on a signal and an error on a plugin exit,
-// so the daemon exits 1 and the unit restarts it.
+// serveUntilStopped returns nil on a signal or on a stop that killed the plugin, and an error on any other
+// plugin end, so the daemon exits 1 and the unit restarts it.
 func serveUntilStopped(
-	srv *daemon.Server, abstractListener, fsListener net.Listener, sigCh <-chan os.Signal, pluginExited <-chan struct{},
+	srv *daemon.Server, abstractListener, fsListener net.Listener, sigCh <-chan os.Signal, pluginEnded <-chan error,
 ) error {
 	cause := make(chan error, 1)
 	go func() {
 		var err error
 		select {
 		case <-sigCh:
-		case <-pluginExited:
-			err = errors.New("docker-pass plugin stopped")
-		}
-		// systemd signals the whole cgroup, so the plugin exits with the daemon: the signal wins.
-		select {
-		case <-sigCh:
-			err = nil
-		default:
+		case err = <-pluginEnded: // nil when a stop signaled the plugin
 		}
 		if err == nil {
 			srv.Logger.Info("shutting down")
@@ -145,11 +138,11 @@ func harden() error {
 }
 
 // startPlugin spawns this binary as the docker-pass plugin subprocess.
-// The returned channel is closed once the plugin has exited.
-func startPlugin(logger *logrus.Entry, srv *daemon.Server) (<-chan struct{}, error) {
+// The channel reports how the plugin ended: nil when a stop signaled it, an error otherwise.
+func startPlugin(logger *logrus.Entry, srv *daemon.Server) (*exec.Cmd, <-chan error, error) {
 	self, err := os.Executable()
 	if err != nil {
-		return nil, fmt.Errorf("resolving executable path: %w", err)
+		return nil, nil, fmt.Errorf("resolving executable path: %w", err)
 	}
 
 	cmd := exec.Command(self)
@@ -158,7 +151,7 @@ func startPlugin(logger *logrus.Entry, srv *daemon.Server) (<-chan struct{}, err
 
 	localConn, fdWrapper, err := ipc.NewConnectionPair(cmd)
 	if err != nil {
-		return nil, fmt.Errorf("creating connection pair: %w", err)
+		return nil, nil, fmt.Errorf("creating connection pair: %w", err)
 	}
 
 	launchCfg := ipc.PluginConfigFromEngine{
@@ -168,32 +161,42 @@ func startPlugin(logger *logrus.Entry, srv *daemon.Server) (<-chan struct{}, err
 	}
 	cfgStr, err := launchCfg.ToString()
 	if err != nil {
-		return nil, fmt.Errorf("marshaling plugin config: %w", err)
+		return nil, nil, fmt.Errorf("marshaling plugin config: %w", err)
 	}
 	cmd.Env = append(os.Environ(), pluginapi.PluginLaunchedByEngineVar+"="+cfgStr)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("starting plugin subprocess: %w", err)
+		return nil, nil, fmt.Errorf("starting plugin subprocess: %w", err)
 	}
 
-	exited := make(chan struct{})
+	ended := make(chan error, 1)
 	go func() {
-		defer close(exited)
 		ref := &daemon.PluginClientRef{}
 		closer, client, err := ipc.NewServerIPC(logger, localConn, daemon.TagPluginClient(srv.Mux(), ref), nil)
 		if err != nil {
 			logger.WithError(err).Error("plugin IPC setup error")
+			ended <- err
 			return
 		}
 		ref.Set(client)
 
-		cmd.Process.Wait()
+		state, _ := cmd.Process.Wait()
 		closer.Close()
 		srv.Registry.Unregister(cmdDockerPass)
+		ws, _ := state.Sys().(syscall.WaitStatus)
+		ended <- exitCause(ws)
 	}()
 
 	logger.Infof("started docker-pass plugin (pid %d)", cmd.Process.Pid)
-	return exited, nil
+	return cmd, ended, nil
+}
+
+// exitCause: a stop signals the whole cgroup, so the plugin can be seen dying before the daemon's own signal.
+func exitCause(ws syscall.WaitStatus) error {
+	if ws.Signaled() && (ws.Signal() == syscall.SIGTERM || ws.Signal() == syscall.SIGINT) {
+		return nil
+	}
+	return errors.New("docker-pass plugin stopped")
 }

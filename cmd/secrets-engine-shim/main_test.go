@@ -2,9 +2,11 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -54,7 +56,7 @@ func TestDispatch(t *testing.T) {
 }
 
 // startTestPlugin launches the plugin against a throwaway daemon and waits for its registration.
-func startTestPlugin(t *testing.T) (*daemon.Server, <-chan struct{}) {
+func startTestPlugin(t *testing.T) (*daemon.Server, *exec.Cmd, <-chan error) {
 	t.Helper()
 	// The child reads the Docker config: point it at an empty one.
 	t.Setenv("DOCKER_CONFIG", t.TempDir())
@@ -67,7 +69,7 @@ func startTestPlugin(t *testing.T) (*daemon.Server, <-chan struct{}) {
 		return err == nil
 	}, 5*time.Second, 10*time.Millisecond)
 
-	exited, err := startPlugin(logrus.WithField("component", "test"), srv)
+	plugin, ended, err := startPlugin(logrus.WithField("component", "test"), srv)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		for _, p := range srv.Registry.List() {
@@ -77,7 +79,7 @@ func startTestPlugin(t *testing.T) (*daemon.Server, <-chan struct{}) {
 		}
 		return false
 	}, 15*time.Second, 50*time.Millisecond, "plugin did not register with the daemon")
-	return srv, exited
+	return srv, plugin, ended
 }
 
 // Exercises the launch wiring an SDK upgrade can silently break:
@@ -89,10 +91,24 @@ func TestStartPluginHandshake(t *testing.T) {
 // A dead plugin is reported, so the daemon exits instead of answering not-found.
 func TestPluginExitIsReported(t *testing.T) {
 	t.Setenv(testPluginLifetimeMS, "2000")
-	_, exited := startTestPlugin(t)
+	_, _, ended := startTestPlugin(t)
 
 	select {
-	case <-exited:
+	case err := <-ended:
+		require.EqualError(t, err, "docker-pass plugin stopped")
+	case <-time.After(15 * time.Second):
+		t.Fatal("plugin exit was not reported")
+	}
+}
+
+// The plugin has no signal handler, so a stop kills it by signal: that end is a clean stop.
+func TestPluginSignaledIsAStop(t *testing.T) {
+	_, plugin, ended := startTestPlugin(t)
+	require.NoError(t, plugin.Process.Signal(syscall.SIGTERM))
+
+	select {
+	case err := <-ended:
+		assert.NoError(t, err)
 	case <-time.After(15 * time.Second):
 		t.Fatal("plugin exit was not reported")
 	}
