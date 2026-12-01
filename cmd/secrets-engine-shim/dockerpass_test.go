@@ -1,0 +1,120 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
+)
+
+// TestDockerPassStoreCommandsMatchOfficial pins store-only CLI output to the official engine's.
+// Daemon-dependent commands are left out: they would reach the real daemon.
+func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
+	// Both the CLI and the fake helper are this test binary, re-exec'd.
+	testBin, err := os.Executable()
+	require.NoError(t, err)
+	bin := filepath.Join(t.TempDir(), "bin")
+	require.NoError(t, os.MkdirAll(bin, 0o700))
+	require.NoError(t, os.Symlink(testBin, filepath.Join(bin, "docker-credential-fake")))
+
+	home := t.TempDir()
+	dockerConfig := filepath.Join(home, "docker")
+	require.NoError(t, os.MkdirAll(dockerConfig, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dockerConfig, "config.json"), []byte(`{"credsStore":"fake"}`), 0o600))
+	fakeState := filepath.Join(home, "fake.json")
+	require.NoError(t, os.WriteFile(fakeState, []byte("{}"), 0o600))
+	// Keep the CLI off the real Docker config and helpers.
+	env := []string{
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"HOME=" + home, "DOCKER_CONFIG=" + dockerConfig, "FAKE_HELPER_STATE=" + fakeState,
+		"GORACE=" + fakehelper.FastExit,
+	}
+
+	type step struct {
+		name   string
+		args   []string
+		stdin  string
+		absent string // ID that must not be in the store first: rm only skips the daemon while it is missing
+		rc     int
+		out    string // exact stdout
+		outHas string // substring of stdout, for output that embeds build info
+		err    string // exact stderr
+	}
+	// Steps share one store and run in order. Expected values are the official binary's output.
+	steps := []step{
+		{name: "set", args: []string{"set", "a=b"}, rc: 0},
+		{name: "get", args: []string{"get", "a"}, rc: 0, out: "ID: a\nValue: **********\n"},
+		{name: "set overwrites without force", args: []string{"set", "a=c"}, rc: 0},
+		{name: "set empty", args: []string{"set", "e="}, rc: 1, err: "secret value must not be empty\n"},
+		{name: "set empty stdin", args: []string{"set", "novalue"}, rc: 1, err: "secret value must not be empty\n"},
+		{
+			name: "set invalid id", args: []string{"set", "bad id=x"}, rc: 1,
+			err: "invalid identifier: \"bad id\" must match ^[A-Za-z0-9._:-]+(?:/[A-Za-z0-9._:-]+)*$\n",
+		},
+		{name: "set colon id", args: []string{"set", "localhost:5000/x=v"}, rc: 0},
+		{
+			name: "get colon id", args: []string{"get", "localhost:5000/x"}, rc: 0,
+			out: "ID: localhost:5000/x\nValue: **********\n",
+		},
+		{name: "get missing", args: []string{"get", "missing"}, rc: 1, err: "secret not found\n"},
+		{name: "ls", args: []string{"ls"}, rc: 0, out: "a\nlocalhost:5000/x\n"},
+		{
+			name: "rm missing", args: []string{"rm", "missing"}, absent: "missing", rc: 1,
+			out: "ERR: missing: secret not found\n", err: "missing: secret not found\n",
+		},
+		{name: "get without args", args: []string{"get"}, rc: 1, err: "accepts 1 arg(s), received 0\n"},
+		{name: "set from stdin", args: []string{"set", "p1"}, stdin: "rawvalue", rc: 0},
+		{name: "set from JSON stdin", args: []string{"set", "p2"}, stdin: `{"secret":"jsonval"}`, rc: 0},
+		{name: "set from empty stdin", args: []string{"set", "p4"}, rc: 1, err: "secret value must not be empty\n"},
+		{name: "set multiline from stdin", args: []string{"set", "p5"}, stdin: "line1\nline2\n", rc: 0},
+		{name: "ls after", args: []string{"ls"}, rc: 0, out: "a\nlocalhost:5000/x\np1\np2\np5\n"},
+		{name: "version", args: []string{"version"}, rc: 0, outHas: "Version: "},
+		// Helpers cannot store metadata, so the shim rejects it.
+		{
+			name: "set with metadata flag", args: []string{"set", "a=b", "--metadata", "k=v"}, rc: 1,
+			err: "metadata is not supported: credential helpers cannot store it\n",
+		},
+		{
+			name: "set with JSON metadata", args: []string{"set", "p6"}, stdin: `{"secret":"v","metadata":{"k":"v"}}`, rc: 1,
+			err: "metadata is not supported: credential helpers cannot store it\n",
+		},
+	}
+
+	for _, st := range steps {
+		t.Run(st.name, func(t *testing.T) {
+			if st.absent != "" {
+				state, err := os.ReadFile(fakeState)
+				require.NoError(t, err)
+				require.NotContains(t, string(state), "docker-pass://"+st.absent)
+			}
+			cmd := exec.Command(testBin, st.args...)
+			cmd.Args[0] = testDockerPass // dispatch on argv[0], as the shipped multicall binary does
+			cmd.Env = env
+			cmd.Stdin = strings.NewReader(st.stdin)
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+			rc := 0
+			if err := cmd.Run(); err != nil {
+				var exit *exec.ExitError
+				require.ErrorAs(t, err, &exit, "stdout: %q stderr: %q", stdout.String(), stderr.String())
+				rc = exit.ExitCode()
+			}
+
+			assert.Equal(t, st.rc, rc, "stdout: %q stderr: %q", stdout.String(), stderr.String())
+			if st.outHas != "" {
+				assert.Contains(t, stdout.String(), st.outHas)
+			} else {
+				assert.Equal(t, st.out, stdout.String())
+			}
+			assert.Equal(t, st.err, stderr.String())
+		})
+	}
+}

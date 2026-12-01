@@ -9,6 +9,7 @@ import (
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore"
 	"github.com/docker/secrets-engine/client"
+	apiconfig "github.com/docker/secrets-engine/client/config"
 	apiversion "github.com/docker/secrets-engine/client/version"
 	"github.com/docker/secrets-engine/plugin"
 	pluginapi "github.com/docker/secrets-engine/plugin/api"
@@ -59,18 +60,23 @@ func runDockerPass() {
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
+	// cmd.Println defaults to stderr; the official CLI prints to stdout.
+	root.SetOut(os.Stdout)
 	root.SetHelpCommand(&cobra.Command{Hidden: true})
+	// The SDK defaults to Docker Desktop's socket; ours is the daemon's abstract one.
+	socket := []commands.ClientOption{commands.WithSocketPath(apiconfig.StandaloneSocketPath())}
 	root.AddCommand(
-		mustCommand(commands.SetCommand()),
-		mustCommand(commands.GetCommand()),
+		mustCommand(commands.SetCommand(socket...)),
+		mustCommand(commands.GetCommand(socket...)),
 		commands.ListCommand(),
-		mustCommand(commands.RmCommand()),
-		mustCommand(commands.RunCommand()),
+		mustCommand(commands.RmCommand(socket...)),
+		mustCommand(commands.RunCommand(socket...)),
 		commands.VersionCommand(commands.VersionInfo{Version: version, Commit: commit}),
 		pluginsCommand(),
 	)
 	root.SetArgs(args)
 	if err := root.ExecuteContext(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
