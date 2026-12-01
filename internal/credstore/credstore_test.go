@@ -162,6 +162,17 @@ func TestSaveRejectsMetadata(t *testing.T) {
 	assert.Empty(t, fakeState(t))
 }
 
+func TestSaveRejectsInvalidUTF8(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	value := pass.NewPassValue([]byte("a\xffb"))
+
+	// The helper protocol is JSON, which would silently turn the value into U+FFFD.
+	assert.ErrorContains(t, s.Save(ctx, mustID(t, "db/pass"), value), "valid UTF-8")
+	assert.ErrorContains(t, s.Upsert(ctx, mustID(t, "db/pass"), value), "valid UTF-8")
+	assert.Empty(t, fakeState(t))
+}
+
 func TestGetMissingIsNotFound(t *testing.T) {
 	s := newTestStore(t)
 

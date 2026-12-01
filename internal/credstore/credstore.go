@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/docker/cli/cli/config"
 	"github.com/docker/cli/cli/config/configfile"
@@ -97,6 +98,10 @@ func (s *credStore) Save(_ context.Context, id secrets.ID, secret secrets.Secret
 	if len(val) == 0 {
 		return secrets.ErrEmptySecret
 	}
+	// The helper protocol is JSON, which would silently turn other bytes into U+FFFD.
+	if !utf8.Valid(val) {
+		return errors.New("secret value must be valid UTF-8: credential helpers cannot store raw bytes")
+	}
 	if len(secret.Metadata()) > 0 {
 		return errors.New("metadata is not supported: credential helpers cannot store it")
 	}
@@ -157,7 +162,8 @@ func (s *credStore) GetAllMetadata(_ context.Context) (map[secrets.ID]secrets.Se
 	for serverURL := range list {
 		id, err := keyToID(serverURL)
 		if err != nil {
-			logger.WithError(err).WithField("key", serverURL).Debug("skipping credential entry")
+			// No key in the message: the ones skipped here are the user's docker login hosts.
+			logger.WithError(err).Debug("skipping credential entry")
 			continue
 		}
 		result[id] = pass.NewPassValue(nil)
@@ -178,7 +184,7 @@ func (s *credStore) Filter(_ context.Context, pattern secrets.Pattern) (map[secr
 	for serverURL := range list {
 		id, err := keyToID(serverURL)
 		if err != nil {
-			logger.WithError(err).WithField("key", serverURL).Debug("skipping credential entry")
+			logger.WithError(err).Debug("skipping credential entry")
 			continue
 		}
 		if !pattern.Match(id) {
