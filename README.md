@@ -99,7 +99,7 @@ apart from the `docker login` credentials there.
 - Stores secrets via credential helpers, with the same limits as `docker login`: about 64 KiB of UTF-8 without NUL;
   `pass` also trims trailing newlines
 - Single user per host (the official Docker CE support has the same limitation)
-- No `docker-auth` or 1Password plugin
+- No plugins beyond `docker pass` (`docker-auth`, 1Password, CI secrets) and no signed packages
 - No secret metadata: `docker pass set --metadata` fails
 - Containers with `se://` fail to start while the daemon is down
 
