@@ -38,10 +38,11 @@ sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/lib/docker/nri-plugins/10-s
 
 ### Enable se:// resolution in containers
 
+Merge `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}` into `/etc/docker/daemon.json`:
+
 ```bash
 sudo install -d /etc/docker/nri/conf.d
 echo "uid: $(id -u)" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf   # secrets come from this user's store
-echo '{"nri-opts":{"enable":true,"plugin-path":"/usr/lib/docker/nri-plugins"}}' | sudo tee /etc/docker/daemon.json   # merge if one exists
 sudo systemctl restart docker
 ```
 
