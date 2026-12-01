@@ -178,10 +178,21 @@ func (b *backend) setupSecretservice(home string) {
 	// Set first, so no child falls back to the user's session bus.
 	b.env = append(b.env, "DBUS_SESSION_BUS_ADDRESS="+strings.TrimSpace(address))
 
+	// gnome-keyring < 51 doesn't export a keyring --unlock creates; a restart does.
+	first := b.startKeyring()
+	b.waitReady()
+	require.NoError(t, first.Process.Kill())
+	_ = first.Wait()
+	b.startKeyring()
+}
+
+func (b *backend) startKeyring() *exec.Cmd {
+	t := b.t
 	keyring := exec.CommandContext(t.Context(), "gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets")
 	keyring.Env = b.env
 	keyring.Stdin = strings.NewReader("unlock-pw\n")
 	require.NoError(t, keyring.Start())
+	return keyring
 }
 
 // waitReady polls until the helper answers, then checks the private store is empty.
