@@ -79,29 +79,25 @@ func TestUIDFromConfigString(t *testing.T) {
 func TestResolveUID(t *testing.T) {
 	conf := filepath.Join(t.TempDir(), "10-secrets-engine.conf")
 	require.NoError(t, os.WriteFile(conf, []byte("uid: 4242\n"), 0o644))
+	own := uint32(os.Getuid())
 
 	t.Run("cfg takes precedence over file", func(t *testing.T) {
-		uid, err := resolveUID("uid: 1000", conf)
-		require.NoError(t, err)
-		assert.Equal(t, uint32(1000), uid)
+		assert.Equal(t, uint32(1000), resolveUID("uid: 1000", conf))
 	})
 
 	t.Run("falls back to file", func(t *testing.T) {
-		uid, err := resolveUID("", conf)
-		require.NoError(t, err)
-		assert.Equal(t, uint32(4242), uid)
+		assert.Equal(t, uint32(4242), resolveUID("", conf))
 	})
 
-	t.Run("missing file", func(t *testing.T) {
-		_, err := resolveUID("", filepath.Join(t.TempDir(), "absent.conf"))
-		assert.Error(t, err)
+	// Without a uid the daemon is the plugin's own user.
+	t.Run("missing file falls back to own uid", func(t *testing.T) {
+		assert.Equal(t, own, resolveUID("", filepath.Join(t.TempDir(), "absent.conf")))
 	})
 
-	t.Run("no valid uid in file", func(t *testing.T) {
+	t.Run("no valid uid falls back to own uid", func(t *testing.T) {
 		bad := filepath.Join(t.TempDir(), "bad.conf")
 		require.NoError(t, os.WriteFile(bad, []byte("uid: abc\n"), 0o644))
-		_, err := resolveUID("", bad)
-		assert.ErrorContains(t, err, "no valid uid")
+		assert.Equal(t, own, resolveUID("", bad))
 	})
 }
 
@@ -119,10 +115,11 @@ func TestResolve(t *testing.T) {
 		assert.ErrorIs(t, err, secrets.ErrNotFound)
 	})
 
-	t.Run("ambiguous match", func(t *testing.T) {
+	t.Run("several matches take the first", func(t *testing.T) {
 		p := &nriPlugin{client: staticClient([]secrets.Envelope{{Value: []byte("a")}, {Value: []byte("b")}}, nil)}
-		_, err := p.resolve(t.Context(), "db/*")
-		assert.ErrorContains(t, err, "matched 2 secrets")
+		v, err := p.resolve(t.Context(), "db/*")
+		require.NoError(t, err)
+		assert.Equal(t, "a", v)
 	})
 
 	t.Run("client error", func(t *testing.T) {

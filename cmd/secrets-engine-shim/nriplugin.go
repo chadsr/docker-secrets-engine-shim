@@ -34,13 +34,10 @@ type nriPlugin struct {
 func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (stub.EventMask, error) {
 	logrus.Infof("connected to %s/%s", runtime, version)
 
-	uid, err := resolveUID(cfg, nriConfFile)
-	if err != nil {
-		return 0, fmt.Errorf("resolving daemon UID: %w", err)
-	}
+	uid := resolveUID(cfg, nriConfFile)
 
 	socketPath := standaloneSocketPath(uid)
-	p.client, err = seclient.New(
+	client, err := seclient.New(
 		seclient.WithSocketPath(socketPath),
 		seclient.WithDialContext(daemon.DialPeer(uid)),
 		seclient.WithTimeout(nriResolveTimeout),
@@ -48,6 +45,7 @@ func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (
 	if err != nil {
 		return 0, fmt.Errorf("creating secrets engine client: %w", err)
 	}
+	p.client = client
 
 	logrus.Infof("secret resolution via daemon socket %s", socketPath)
 	return 0, nil
@@ -101,9 +99,7 @@ func (p *nriPlugin) resolve(ctx context.Context, name string) (string, error) {
 	if len(envelopes) == 0 {
 		return "", fmt.Errorf("se://%s: %w", name, secrets.ErrNotFound)
 	}
-	if len(envelopes) > 1 {
-		return "", fmt.Errorf("se://%s: matched %d secrets", name, len(envelopes))
-	}
+	// First match wins.
 	return string(envelopes[0].Value), nil
 }
 
@@ -116,19 +112,17 @@ func standaloneSocketPath(uid uint32) string {
 	return fmt.Sprintf("@docker-secrets-engine/%d/daemon.sock", uid)
 }
 
-func resolveUID(cfgStr, confFile string) (uint32, error) {
-	if uid := uidFromConfigString(cfgStr); uid > 0 {
-		return uid, nil
+// resolveUID is the uid in the NRI config or conf file, else the plugin's own: rootless dockerd needs no file.
+func resolveUID(cfgStr, confFile string) uint32 {
+	data, _ := os.ReadFile(confFile)
+	for _, s := range []string{cfgStr, string(data)} {
+		if uid := uidFromConfigString(s); uid > 0 {
+			return uid
+		}
 	}
-	data, err := os.ReadFile(confFile)
-	if err != nil {
-		return 0, fmt.Errorf("reading %s: %w", confFile, err)
-	}
-	uid := uidFromConfigString(string(data))
-	if uid <= 0 {
-		return 0, fmt.Errorf("no valid uid in %s", confFile)
-	}
-	return uid, nil
+	uid := uint32(os.Getuid())
+	logrus.Warnf("no uid in the NRI config or %s; using own uid %d", confFile, uid)
+	return uid
 }
 
 func uidFromConfigString(s string) uint32 {
