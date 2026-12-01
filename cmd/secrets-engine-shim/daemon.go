@@ -15,8 +15,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
-	"github.com/docker/secrets-engine/x/api"
-	"github.com/docker/secrets-engine/x/ipc"
+	apiconfig "github.com/docker/secrets-engine/client/config"
+	pluginapi "github.com/docker/secrets-engine/plugin/api"
+	"github.com/docker/secrets-engine/plugin/ipc"
 )
 
 func runDaemon() {
@@ -44,8 +45,8 @@ func newDaemonCommand() *cobra.Command {
 }
 
 func daemonMain() {
-	abstractSock := api.StandaloneSocketPath()
-	fsSock := api.DesktopSocketPath()
+	abstractSock := apiconfig.StandaloneSocketPath()
+	fsSock := apiconfig.DesktopSocketPath()
 
 	srv := daemon.NewServer(abstractSock, engineName, version, commit, date)
 	logger := srv.Logger
@@ -56,7 +57,7 @@ func daemonMain() {
 		logger.WithError(err).Fatal("could not bind abstract socket; is another instance already running?")
 	}
 
-	// Abstract socket: NRI plugin, SDK default. Filesystem socket: mcp-gateway, `docker pass run`.
+	// Abstract socket: NRI plugin and `docker pass`. Filesystem socket: mcp-gateway.
 	fsListener, err := daemon.ListenUnix(fsSock)
 	if err != nil {
 		abstractListener.Close()
@@ -66,7 +67,8 @@ func daemonMain() {
 		logger.Warnf("chmod %s: %v", fsSock, err)
 	}
 	go func() {
-		if err := srv.Serve(fsListener); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+		if err := srv.Serve(fsListener); err != nil && !errors.Is(err, http.ErrServerClosed) &&
+			!errors.Is(err, net.ErrClosed) {
 			logger.WithError(err).Error("filesystem socket serve loop died")
 		}
 	}()
@@ -122,7 +124,7 @@ func startPlugin(logger *logrus.Entry, srv *daemon.Server) error {
 	if err != nil {
 		return fmt.Errorf("marshaling plugin config: %w", err)
 	}
-	cmd.Env = append(os.Environ(), api.PluginLaunchedByEngineVar+"="+cfgStr)
+	cmd.Env = append(os.Environ(), pluginapi.PluginLaunchedByEngineVar+"="+cfgStr)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 

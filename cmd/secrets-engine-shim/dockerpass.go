@@ -9,11 +9,12 @@ import (
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore"
 	"github.com/docker/secrets-engine/client"
+	apiversion "github.com/docker/secrets-engine/client/version"
 	"github.com/docker/secrets-engine/plugin"
+	pluginapi "github.com/docker/secrets-engine/plugin/api"
 	passplugin "github.com/docker/secrets-engine/plugins/pass"
 	"github.com/docker/secrets-engine/plugins/pass/commands"
-	"github.com/docker/secrets-engine/x/api"
-	"github.com/docker/secrets-engine/x/secrets"
+	"github.com/docker/secrets-engine/secrets"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
@@ -43,7 +44,7 @@ func runDockerPass() {
 
 	logger := logrus.WithField("component", cmdDockerPass)
 
-	if os.Getenv(api.PluginLaunchedByEngineVar) != "" {
+	if os.Getenv(pluginapi.PluginLaunchedByEngineVar) != "" {
 		runPluginMode(logger)
 		return
 	}
@@ -91,7 +92,7 @@ func runPluginMode(logger *logrus.Entry) {
 	}
 
 	stub, err := plugin.NewSecretsProvider(pp, plugin.Config{
-		Version: api.MustNewVersion(version),
+		Version: apiversion.MustNewVersion(version),
 		SecretsProviderConfig: &plugin.SecretsProviderConfig{
 			Pattern: secrets.MustParsePattern("**"),
 		},

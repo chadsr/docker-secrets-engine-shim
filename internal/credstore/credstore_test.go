@@ -2,7 +2,6 @@ package credstore
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,8 +15,7 @@ import (
 	"github.com/docker/docker-credential-helpers/client"
 
 	pass "github.com/docker/secrets-engine/plugins/pass/store"
-	"github.com/docker/secrets-engine/store"
-	"github.com/docker/secrets-engine/x/secrets"
+	"github.com/docker/secrets-engine/secrets"
 )
 
 var fakeHelperPath string
@@ -41,7 +39,7 @@ func TestMain(m *testing.M) {
 }
 
 // newTestStore backs a store with the fake helper via absolute path; not parallel-safe (FAKE_HELPER_STATE is shared).
-func newTestStore(t *testing.T) store.Store {
+func newTestStore(t *testing.T) secrets.Store {
 	t.Helper()
 	stateFile := filepath.Join(t.TempDir(), "state.json")
 	require.NoError(t, os.WriteFile(stateFile, []byte("{}"), 0o600))
@@ -49,14 +47,14 @@ func newTestStore(t *testing.T) store.Store {
 	return New(client.NewShellProgramFunc(fakeHelperPath))
 }
 
-func mustID(t *testing.T, s string) store.ID {
+func mustID(t *testing.T, s string) secrets.ID {
 	t.Helper()
 	id, err := secrets.ParseID(s)
 	require.NoError(t, err)
 	return id
 }
 
-func mustValue(t *testing.T, s store.Secret) string {
+func mustValue(t *testing.T, s secrets.Secret) string {
 	t.Helper()
 	val, err := s.Marshal()
 	require.NoError(t, err)
@@ -169,28 +167,6 @@ func TestSecretserviceKeyPrefix(t *testing.T) {
 	filtered, err := s.Filter(ctx, secrets.MustParsePattern("db/*"))
 	require.NoError(t, err)
 	assert.Len(t, filtered, 2)
-}
-
-func TestLegacyDockerLoginKeysAreNormalized(t *testing.T) {
-	ctx := context.Background()
-	stateFile := filepath.Join(t.TempDir(), "state.json")
-	seed, err := json.Marshal(map[string]map[string]string{
-		"https://index.docker.io/v1/": {"Username": "bob", "Secret": "legacy-secret"},
-	})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(stateFile, seed, 0o600))
-	t.Setenv("FAKE_HELPER_STATE", stateFile)
-	s := New(client.NewShellProgramFunc(fakeHelperPath))
-
-	filtered, err := s.Filter(ctx, secrets.MustParsePattern("**"))
-	require.NoError(t, err)
-	id := mustID(t, "index.docker.io/v1")
-	require.Contains(t, filtered, id)
-	assert.Equal(t, "legacy-secret", mustValue(t, filtered[id]))
-
-	meta, err := s.GetAllMetadata(ctx)
-	require.NoError(t, err)
-	assert.Contains(t, meta, id)
 }
 
 func TestColonIDsRoundTripUnchanged(t *testing.T) {

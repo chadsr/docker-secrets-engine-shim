@@ -5,12 +5,13 @@ import (
 	"net/http"
 	"testing"
 
-	"connectrpc.com/connect"
+	rpc "github.com/docker/secrets-engine/plugin/rpc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	pluginsv1 "github.com/docker/secrets-engine/x/api/plugins/v1"
-	"github.com/docker/secrets-engine/x/secrets"
+	pluginsv1 "github.com/docker/secrets-engine/client/api/plugins/v1"
+	registerapi "github.com/docker/secrets-engine/plugin/api/plugins/v1"
+	"github.com/docker/secrets-engine/secrets"
 )
 
 func ctxWithPluginClient(ctx context.Context, c *http.Client) context.Context {
@@ -24,7 +25,7 @@ func TestRegistrationService_RegisterPlugin_binds_client_from_request_context(t 
 	svc := &RegistrationService{Registry: registry}
 
 	client := &http.Client{}
-	_, err := svc.RegisterPlugin(ctxWithPluginClient(t.Context(), client), connect.NewRequest(registerReq("test-plugin", "v1.0.0", "**")))
+	_, err := svc.RegisterPlugin(ctxWithPluginClient(t.Context(), client), registerReq("test-plugin", "v1.0.0", "**"))
 	require.NoError(t, err)
 
 	plugins := registry.List()
@@ -39,10 +40,10 @@ func TestRegistrationService_RegisterPlugin(t *testing.T) {
 
 	req := registerReq("test-plugin", "v1.0.0", "**")
 
-	resp, err := svc.RegisterPlugin(ctxWithPluginClient(t.Context(), &http.Client{}), connect.NewRequest(req))
+	resp, err := svc.RegisterPlugin(ctxWithPluginClient(t.Context(), &http.Client{}), req)
 	require.NoError(t, err)
-	assert.Equal(t, "test-engine", resp.Msg.GetEngineName())
-	assert.Equal(t, "test-v0.1.0", resp.Msg.GetEngineVersion())
+	assert.Equal(t, "test-engine", resp.GetEngineName())
+	assert.Equal(t, "test-v0.1.0", resp.GetEngineVersion())
 
 	plugins := registry.List()
 	require.Len(t, plugins, 1)
@@ -56,7 +57,7 @@ func TestRegistrationService_RegisterPlugin_invalid_pattern(t *testing.T) {
 
 	req := registerReq("bad-plugin", "v1.0.0", "!!!invalid!!!")
 
-	_, err := svc.RegisterPlugin(ctxWithPluginClient(t.Context(), &http.Client{}), connect.NewRequest(req))
+	_, err := svc.RegisterPlugin(ctxWithPluginClient(t.Context(), &http.Client{}), req)
 	assert.Error(t, err)
 }
 
@@ -64,9 +65,9 @@ func TestRegistrationService_RegisterPlugin_invalid_name(t *testing.T) {
 	registry := NewRegistry()
 	svc := &RegistrationService{Registry: registry}
 
-	_, err := svc.RegisterPlugin(ctxWithPluginClient(t.Context(), &http.Client{}), connect.NewRequest(registerReq("", "v1.0.0", "**")))
+	_, err := svc.RegisterPlugin(ctxWithPluginClient(t.Context(), &http.Client{}), registerReq("", "v1.0.0", "**"))
 	require.Error(t, err)
-	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+	assert.Equal(t, rpc.CodeInvalidArgument, rpc.CodeOf(err))
 	assert.Empty(t, registry.List())
 }
 
@@ -75,9 +76,10 @@ func TestRegistrationService_RegisterPlugin_invalid_version(t *testing.T) {
 	svc := &RegistrationService{Registry: registry}
 
 	for _, version := range []string{"", "1.0.0", "vlatest"} {
-		_, err := svc.RegisterPlugin(ctxWithPluginClient(t.Context(), &http.Client{}), connect.NewRequest(registerReq("test-plugin", version, "**")))
+		_, err := svc.RegisterPlugin(
+			ctxWithPluginClient(t.Context(), &http.Client{}), registerReq("test-plugin", version, "**"))
 		require.Error(t, err, "version %q must be rejected", version)
-		assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err))
+		assert.Equal(t, rpc.CodeInvalidArgument, rpc.CodeOf(err))
 	}
 	assert.Empty(t, registry.List())
 }
@@ -86,9 +88,9 @@ func TestRegistrationService_RegisterPlugin_requires_plugin_connection(t *testin
 	registry := NewRegistry()
 	svc := &RegistrationService{Registry: registry}
 
-	_, err := svc.RegisterPlugin(t.Context(), connect.NewRequest(registerReq("test-plugin", "v1.0.0", "**")))
+	_, err := svc.RegisterPlugin(t.Context(), registerReq("test-plugin", "v1.0.0", "**"))
 	require.Error(t, err)
-	assert.Equal(t, connect.CodeFailedPrecondition, connect.CodeOf(err))
+	assert.Equal(t, rpc.CodeFailedPrecondition, rpc.CodeOf(err))
 	assert.Empty(t, registry.List())
 }
 
@@ -99,20 +101,20 @@ func TestRegistrationService_RegisterPlugin_duplicate(t *testing.T) {
 	ctx := ctxWithPluginClient(t.Context(), &http.Client{})
 	req := registerReq("dup", "v1.0.0", "**")
 
-	_, err := svc.RegisterPlugin(ctx, connect.NewRequest(req))
+	_, err := svc.RegisterPlugin(ctx, req)
 	require.NoError(t, err)
 
-	_, err = svc.RegisterPlugin(ctx, connect.NewRequest(req))
+	_, err = svc.RegisterPlugin(ctx, req)
 	assert.NoError(t, err)
 
 	plugins := registry.List()
 	assert.Len(t, plugins, 1)
 }
 
-func registerReq(name, ver, pattern string) *pluginsv1.RegisterPluginRequest {
+func registerReq(name, ver, pattern string) *registerapi.RegisterPluginRequest {
 	sp := &pluginsv1.SecretsProvider{}
 	sp.SetPattern(pattern)
-	req := &pluginsv1.RegisterPluginRequest{}
+	req := &registerapi.RegisterPluginRequest{}
 	req.SetName(name)
 	req.SetVersion(ver)
 	req.SetSecretsProvider(sp)

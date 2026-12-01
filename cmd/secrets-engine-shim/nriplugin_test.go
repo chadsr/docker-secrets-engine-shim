@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	seclient "github.com/docker/secrets-engine/client"
-	seapi "github.com/docker/secrets-engine/x/api"
-	"github.com/docker/secrets-engine/x/secrets"
+	seapi "github.com/docker/secrets-engine/client/config"
+	"github.com/docker/secrets-engine/secrets"
 )
 
 type fakeClient struct {

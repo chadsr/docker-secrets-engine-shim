@@ -14,7 +14,7 @@ import (
 	"github.com/sirupsen/logrus"
 
 	seclient "github.com/docker/secrets-engine/client"
-	"github.com/docker/secrets-engine/x/secrets"
+	"github.com/docker/secrets-engine/secrets"
 )
 
 const (
@@ -51,7 +51,9 @@ func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (
 	return 0, nil
 }
 
-func (p *nriPlugin) CreateContainer(ctx context.Context, _ *api.PodSandbox, ctr *api.Container) (*api.ContainerAdjustment, []*api.ContainerUpdate, error) {
+func (p *nriPlugin) CreateContainer(
+	ctx context.Context, _ *api.PodSandbox, ctr *api.Container,
+) (*api.ContainerAdjustment, []*api.ContainerUpdate, error) {
 	adjustment := &api.ContainerAdjustment{}
 
 	if p.client == nil {

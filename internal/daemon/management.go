@@ -3,16 +3,16 @@ package daemon
 import (
 	"context"
 
-	"connectrpc.com/connect"
-
-	pluginsv1 "github.com/docker/secrets-engine/x/api/plugins/v1"
+	pluginsv1 "github.com/docker/secrets-engine/client/api/plugins/v1"
 )
 
 type ManagementService struct {
 	Registry *Registry
 }
 
-func (m *ManagementService) ListPlugins(_ context.Context, _ *connect.Request[pluginsv1.ListPluginsRequest]) (*connect.Response[pluginsv1.ListPluginsResponse], error) {
+func (m *ManagementService) ListPlugins(
+	_ context.Context, _ *pluginsv1.ListPluginsRequest,
+) (*pluginsv1.ListPluginsResponse, error) {
 	entries := m.Registry.List()
 	plugins := make([]*pluginsv1.Plugin, 0, len(entries))
 	for _, e := range entries {
@@ -28,13 +28,17 @@ func (m *ManagementService) ListPlugins(_ context.Context, _ *connect.Request[pl
 	}
 	resp := &pluginsv1.ListPluginsResponse{}
 	resp.SetPlugins(plugins)
-	return connect.NewResponse(resp), nil
+	return resp, nil
 }
 
-func (m *ManagementService) EnablePlugin(_ context.Context, _ *connect.Request[pluginsv1.EnablePluginRequest]) (*connect.Response[pluginsv1.EnablePluginResponse], error) {
-	return connect.NewResponse(&pluginsv1.EnablePluginResponse{}), nil
+func (m *ManagementService) EnablePlugin(
+	_ context.Context, _ *pluginsv1.EnablePluginRequest,
+) (*pluginsv1.EnablePluginResponse, error) {
+	return &pluginsv1.EnablePluginResponse{}, nil
 }
 
-func (m *ManagementService) DisablePlugin(_ context.Context, _ *connect.Request[pluginsv1.DisablePluginRequest]) (*connect.Response[pluginsv1.DisablePluginResponse], error) {
-	return connect.NewResponse(&pluginsv1.DisablePluginResponse{}), nil
+func (m *ManagementService) DisablePlugin(
+	_ context.Context, _ *pluginsv1.DisablePluginRequest,
+) (*pluginsv1.DisablePluginResponse, error) {
+	return &pluginsv1.DisablePluginResponse{}, nil
 }

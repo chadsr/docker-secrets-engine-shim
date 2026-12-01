@@ -12,10 +12,8 @@ import (
 	"github.com/docker/docker-credential-helpers/credentials"
 	"github.com/sirupsen/logrus"
 
-	"github.com/docker/secrets-engine/plugins/credentialhelper"
 	pass "github.com/docker/secrets-engine/plugins/pass/store"
-	"github.com/docker/secrets-engine/store"
-	"github.com/docker/secrets-engine/x/secrets"
+	"github.com/docker/secrets-engine/secrets"
 )
 
 var logger = logrus.WithField("component", "credstore")
@@ -27,13 +25,13 @@ type credStore struct {
 	loadErr error
 }
 
-var _ store.Store = &credStore{}
+var _ secrets.Store = &credStore{}
 
-func New(programFunc client.ProgramFunc) store.Store {
+func New(programFunc client.ProgramFunc) secrets.Store {
 	return &credStore{programFunc: programFunc}
 }
 
-func NewFromConfig() store.Store {
+func NewFromConfig() secrets.Store {
 	cfg, err := config.Load("")
 	if err != nil {
 		return &credStore{loadErr: fmt.Errorf("loading docker config: %w", err)}
@@ -48,7 +46,7 @@ func programFuncFromConfig(cfg *configfile.ConfigFile) client.ProgramFunc {
 	return client.NewShellProgramFunc("docker-credential-" + cfg.CredentialsStore)
 }
 
-func idToServerURL(id store.ID) string {
+func idToServerURL(id secrets.ID) string {
 	return id.String()
 }
 
@@ -57,13 +55,9 @@ func trimRegistryLabel(serverURL string) string {
 	return strings.TrimPrefix(serverURL, "Registry credentials for ")
 }
 
-// keyToID converts a credential-helper key to a secret ID; URL-style keys (legacy docker logins) are normalized via the official rewriter.
+// keyToID converts a credential-helper key to a secret ID.
 func keyToID(serverURL string) (secrets.ID, error) {
-	key := trimRegistryLabel(serverURL)
-	if strings.HasPrefix(key, "http://") || strings.HasPrefix(key, "https://") {
-		key = credentialhelper.DefaultKeyRewriter(key)
-	}
-	return secrets.ParseID(key)
+	return secrets.ParseID(trimRegistryLabel(serverURL))
 }
 
 func (s *credStore) configured() error {
@@ -76,7 +70,7 @@ func (s *credStore) configured() error {
 	return nil
 }
 
-func (s *credStore) Save(_ context.Context, id store.ID, secret store.Secret) error {
+func (s *credStore) Save(_ context.Context, id secrets.ID, secret secrets.Secret) error {
 	if err := s.configured(); err != nil {
 		return err
 	}
@@ -96,7 +90,7 @@ func (s *credStore) Save(_ context.Context, id store.ID, secret store.Secret) er
 	return client.Store(s.programFunc, creds)
 }
 
-func (s *credStore) Upsert(ctx context.Context, id store.ID, secret store.Secret) error {
+func (s *credStore) Upsert(ctx context.Context, id secrets.ID, secret secrets.Secret) error {
 	if err := s.configured(); err != nil {
 		return err
 	}
@@ -118,7 +112,7 @@ func (s *credStore) Upsert(ctx context.Context, id store.ID, secret store.Secret
 	return client.Store(s.programFunc, creds)
 }
 
-func (s *credStore) Get(_ context.Context, id store.ID) (store.Secret, error) {
+func (s *credStore) Get(_ context.Context, id secrets.ID) (secrets.Secret, error) {
 	if err := s.configured(); err != nil {
 		return nil, err
 	}
@@ -134,14 +128,14 @@ func (s *credStore) Get(_ context.Context, id store.ID) (store.Secret, error) {
 	return pv, nil
 }
 
-func (s *credStore) Delete(_ context.Context, id store.ID) error {
+func (s *credStore) Delete(_ context.Context, id secrets.ID) error {
 	if err := s.configured(); err != nil {
 		return err
 	}
 	return client.Erase(s.programFunc, idToServerURL(id))
 }
 
-func (s *credStore) GetAllMetadata(_ context.Context) (map[store.ID]store.Secret, error) {
+func (s *credStore) GetAllMetadata(_ context.Context) (map[secrets.ID]secrets.Secret, error) {
 	if err := s.configured(); err != nil {
 		return nil, err
 	}
@@ -150,7 +144,7 @@ func (s *credStore) GetAllMetadata(_ context.Context) (map[store.ID]store.Secret
 		return nil, fmt.Errorf("list secrets: %w", err)
 	}
 
-	result := make(map[store.ID]store.Secret, len(list))
+	result := make(map[secrets.ID]secrets.Secret, len(list))
 	for serverURL, username := range list {
 		id, err := keyToID(serverURL)
 		if err != nil {
@@ -164,7 +158,7 @@ func (s *credStore) GetAllMetadata(_ context.Context) (map[store.ID]store.Secret
 	return result, nil
 }
 
-func (s *credStore) Filter(_ context.Context, pattern store.Pattern) (map[store.ID]store.Secret, error) {
+func (s *credStore) Filter(_ context.Context, pattern secrets.Pattern) (map[secrets.ID]secrets.Secret, error) {
 	if err := s.configured(); err != nil {
 		return nil, err
 	}
@@ -173,7 +167,7 @@ func (s *credStore) Filter(_ context.Context, pattern store.Pattern) (map[store.
 		return nil, fmt.Errorf("list secrets: %w", err)
 	}
 
-	result := make(map[store.ID]store.Secret)
+	result := make(map[secrets.ID]secrets.Secret)
 	for serverURL := range list {
 		id, err := keyToID(serverURL)
 		if err != nil {

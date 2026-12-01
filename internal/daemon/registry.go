@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/docker/secrets-engine/x/secrets"
+	"github.com/docker/secrets-engine/secrets"
 )
 
 type PluginEntry struct {
@@ -25,7 +25,8 @@ func NewRegistry() *Registry {
 	}
 }
 
-// Register stores the plugin, replacing any previous entry under the same name so a reconnecting plugin gets its new client.
+// Register stores the plugin, replacing any previous entry under the same name
+// so a reconnecting plugin gets its new client.
 func (r *Registry) Register(name, version string, pattern secrets.Pattern, client *http.Client) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
