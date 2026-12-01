@@ -1,4 +1,5 @@
-// Command docker-secrets-engine-shim is a multicall binary: the daemon, the docker-pass CLI plugin, and the dockerd NRI plugin.
+// Command docker-secrets-engine-shim is a multicall binary:
+// the daemon, the docker-pass CLI plugin, and the dockerd NRI plugin.
 package main
 
 import (
