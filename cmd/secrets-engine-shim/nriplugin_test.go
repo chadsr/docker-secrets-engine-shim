@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 	"github.com/containerd/nri/pkg/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,6 +50,40 @@ func TestStandaloneSocketPath(t *testing.T) {
 // The plugin computes the socket path itself; it must stay equal to the SDK's, which the daemon binds.
 func TestStandaloneSocketPathMatchesSDK(t *testing.T) {
 	assert.Equal(t, seapi.StandaloneSocketPath(), standaloneSocketPath(uint32(os.Getuid())))
+}
+
+// Configure must build the client: an error here makes dockerd run without the plugin.
+func TestConfigure(t *testing.T) {
+	p := &nriPlugin{}
+
+	// Configure never dials, so any uid works; the conf file must not decide.
+	_, err := p.Configure(t.Context(), "uid: 1000", "docker", "1.0")
+	require.NoError(t, err)
+	assert.NotNil(t, p.client)
+}
+
+func TestDialDaemon(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
+	srv := daemon.NewServer(socketPath, engineName, version, commit, date)
+	go srv.ListenAndServe()
+	t.Cleanup(func() { srv.Close() })
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(socketPath)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond)
+
+	uid := uint32(os.Getuid())
+	client, err := seclient.New(seclient.WithDialContext(dialDaemon(uid, socketPath)))
+	require.NoError(t, err)
+	v, err := client.Version(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, commit, v.CommitHash)
+
+	// A daemon served by another user is refused before any request is sent.
+	client, err = seclient.New(seclient.WithDialContext(dialDaemon(uid+1, socketPath)))
+	require.NoError(t, err)
+	_, err = client.Version(t.Context())
+	assert.ErrorIs(t, err, daemon.ErrUntrustedPeer)
 }
 
 func TestUIDFromConfigString(t *testing.T) {

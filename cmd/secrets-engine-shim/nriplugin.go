@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -38,8 +39,7 @@ func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (
 
 	socketPath := standaloneSocketPath(uid)
 	client, err := seclient.New(
-		seclient.WithSocketPath(socketPath),
-		seclient.WithDialContext(daemon.DialPeer(uid)),
+		seclient.WithDialContext(dialDaemon(uid, socketPath)),
 		seclient.WithTimeout(nriResolveTimeout),
 	)
 	if err != nil {
@@ -49,6 +49,13 @@ func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (
 
 	logrus.Infof("secret resolution via daemon socket %s", socketPath)
 	return 0, nil
+}
+
+// The client dials its base URL's address, so the socket path and the peer check ride in the dialer.
+func dialDaemon(uid uint32, socketPath string) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return daemon.DialPeer(uid)(ctx, "unix", socketPath)
+	}
 }
 
 func (p *nriPlugin) CreateContainer(
