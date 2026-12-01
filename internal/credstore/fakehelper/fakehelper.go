@@ -25,7 +25,7 @@ const notFoundMessage = "credentials not found in native keychain"
 const FastExit = "atexit_sleep_ms=0"
 
 // RuntimeEnv is what a re-exec'd test binary needs: FastExit, and a directory for go test -cover,
-// whose exit hook otherwise warns on stderr.
+// which warns on stderr without one.
 func RuntimeEnv(t testing.TB) []string {
 	return []string{"GORACE=" + FastExit, "GOCOVERDIR=" + t.TempDir()}
 }

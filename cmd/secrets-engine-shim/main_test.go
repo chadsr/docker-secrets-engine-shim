@@ -11,29 +11,20 @@ import (
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
-	pluginapi "github.com/docker/secrets-engine/plugin/api"
 )
 
-// Re-exec'd children are this binary, told apart by argv[0] or a marker variable.
+// Re-exec'd children are this binary, told apart by argv[0].
 const (
-	testPluginChild = "SHIM_TEST_PLUGIN_CHILD"
-	testDockerPass  = "docker-pass"            // argv[0] when re-exec'd as the CLI, see dockerpass_test.go
-	testFakeHelper  = "docker-credential-fake" // argv[0] when symlinked on PATH as the fake credential helper
+	testDockerPass = "docker-pass"            // argv[0] when re-exec'd as the CLI, see dockerpass_test.go
+	testFakeHelper = "docker-credential-fake" // argv[0] when symlinked on PATH as the fake credential helper
 )
 
 func TestMain(m *testing.M) {
-	switch {
-	case filepath.Base(os.Args[0]) == testFakeHelper:
+	switch filepath.Base(os.Args[0]) {
+	case testFakeHelper:
 		os.Exit(fakehelper.Run())
-	case filepath.Base(os.Args[0]) == testDockerPass:
+	case testDockerPass:
 		runDockerPass()
-		return
-	case os.Getenv(testPluginChild) != "":
-		// Without the daemon's launch config the SDK dials the real daemon socket.
-		if os.Getenv(pluginapi.PluginLaunchedByEngineVar) == "" {
-			os.Exit(1)
-		}
-		runPluginMode(logrus.WithField("component", "test-plugin-child"))
 		return
 	}
 	os.Exit(m.Run())
@@ -53,7 +44,6 @@ func TestStartPluginHandshake(t *testing.T) {
 		return err == nil
 	}, 5*time.Second, 10*time.Millisecond)
 
-	t.Setenv(testPluginChild, "1")
 	require.NoError(t, startPlugin(logrus.WithField("component", "test"), srv))
 
 	require.Eventually(t, func() bool {

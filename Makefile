@@ -23,6 +23,6 @@ test-ci:
 	go test -v -race -coverprofile=coverage.txt ./...
 
 # Real pass and secretservice backends; needs pass, gpg, gnome-keyring, dbus and libsecret headers.
-# -count=1 skips Go's test cache; CREDSTORE_HELPER_<NAME>=/path/binary swaps in an installed helper.
+# -count=1 skips Go's test cache.
 test-integration:
 	go test -race -count=1 -v -tags integration ./internal/credstore

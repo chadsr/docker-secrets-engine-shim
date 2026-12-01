@@ -61,20 +61,10 @@ func newBackend(t *testing.T, name string) *backend {
 	home := t.TempDir()
 	b := &backend{
 		t: t, name: name,
-		env: append(fakehelper.RuntimeEnv(t), "HOME="+home, "PATH="+os.Getenv("PATH")),
+		env: append(fakehelper.RuntimeEnv(t), "HOME="+home, "PATH="+os.Getenv("PATH"), testHelperEnv+"="+name),
 	}
-	// CREDSTORE_HELPER_<NAME>=/path swaps in an installed helper binary.
 	b.helper = testBin
-	guard := testHelperEnv + "=" + name
-	if installed := os.Getenv("CREDSTORE_HELPER_" + strings.ToUpper(name)); installed != "" {
-		b.helper, guard = installed, ""
-	}
-	if guard != "" {
-		b.env = append(b.env, guard)
-	}
 	if name == "pass" {
-		// Keep substituted helpers off the session bus.
-		b.env = append(b.env, "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent")
 		b.setupPass(home)
 	} else {
 		b.setupSecretservice(home)
@@ -135,7 +125,7 @@ func (b *backend) setupPass(home string) {
 
 	// gpg-agent outlives the test, and t.Context() is canceled by cleanup time.
 	t.Cleanup(func() {
-		cmd := exec.Command("gpgconf", "--kill", "gpg-agent")
+		cmd := exec.Command("gpgconf", "--kill", "all")
 		cmd.Env = b.env
 		_ = cmd.Run()
 	})
@@ -160,6 +150,7 @@ func (b *backend) setupSecretservice(home string) {
 
 	bus := exec.CommandContext(t.Context(), "dbus-daemon", "--session", "--nofork", "--nopidfile", "--print-address")
 	bus.Env = b.env
+	bus.Stderr = os.Stderr
 	stdout, err := bus.StdoutPipe()
 	require.NoError(t, err)
 	require.NoError(t, bus.Start())
@@ -190,6 +181,7 @@ func (b *backend) startKeyring() *exec.Cmd {
 	t := b.t
 	keyring := exec.CommandContext(t.Context(), "gnome-keyring-daemon", "--foreground", "--unlock", "--components=secrets")
 	keyring.Env = b.env
+	keyring.Stderr = os.Stderr
 	keyring.Stdin = strings.NewReader("unlock-pw\n")
 	require.NoError(t, keyring.Start())
 	return keyring
@@ -217,7 +209,7 @@ func conformance(t *testing.T, b *backend) {
 	id := mustID
 	get := func(t *testing.T, s string) string {
 		got, err := b.store.Get(ctx, mustID(t, s))
-		require.NoError(t, err)
+		require.NoError(t, err, "ID %q", s)
 		return mustValue(t, got)
 	}
 	// entriesFor counts helper entries that map back to the secret ID.
@@ -256,10 +248,12 @@ func conformance(t *testing.T, b *backend) {
 		}
 	})
 
-	t.Run("SaveAndUpsertRejectEmptySecret", func(t *testing.T) {
+	t.Run("SaveAndUpsertRejectInvalidSecret", func(t *testing.T) {
 		require.NoError(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("kept"))))
 		assert.ErrorIs(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue(nil)), secrets.ErrEmptySecret)
 		assert.ErrorIs(t, b.store.Upsert(ctx, id(t, "empty"), pass.NewPassValue(nil)), secrets.ErrEmptySecret)
+		// JSON would corrupt it: helpers cannot store raw bytes.
+		assert.Error(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("\xff"))))
 		assert.Equal(t, "kept", get(t, "empty"))
 	})
 
@@ -320,6 +314,10 @@ func conformance(t *testing.T, b *backend) {
 	})
 
 	t.Run("FilterAndList", func(t *testing.T) {
+		ids := []string{"top", "db/pass", "a/..", "index.docker.io/v1", "up", "empty", "big"}
+		for _, s := range ids {
+			require.NoError(t, b.store.Save(ctx, id(t, s), pass.NewPassValue([]byte("v"))))
+		}
 		// None of these may surface as secrets.
 		for _, key := range []string{"https://registry.example.com", "registry.example.com", "https://foo.example.com?x=1"} {
 			require.NoError(t, client.Store(b.program, &credentials.Credentials{
@@ -328,7 +326,7 @@ func conformance(t *testing.T, b *backend) {
 		}
 		all, err := b.store.GetAllMetadata(ctx)
 		require.NoError(t, err)
-		for _, want := range []string{"top", "db/pass", "a/..", "index.docker.io/v1", "up", "empty", "big"} {
+		for _, want := range ids {
 			assert.Contains(t, all, mustID(t, want))
 		}
 		for _, unwanted := range []string{"registry.example.com", "5000"} {
@@ -337,8 +335,7 @@ func conformance(t *testing.T, b *backend) {
 		db, err := b.store.Filter(ctx, secrets.MustParsePattern("db/*"))
 		require.NoError(t, err)
 		require.Len(t, db, 1)
-		// db/pass was last written by RoundTrip, which ends on the 4 KiB value.
-		assert.Equal(t, strings.Repeat("v", 4096), mustValue(t, db[mustID(t, "db/pass")]))
+		assert.Equal(t, "v", mustValue(t, db[mustID(t, "db/pass")]))
 	})
 
 	// Helper limits, pinned so a change is deliberate.
