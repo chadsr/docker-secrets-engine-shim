@@ -72,7 +72,11 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 		// The helper protocol is JSON, which would corrupt such a value instead of failing.
 		{
 			name: "set invalid utf8", args: []string{"set", "u"}, stdin: "\xff", rc: 1,
-			err: "secret value must be valid UTF-8: credential helpers cannot store raw bytes\n",
+			err: "secret value must be valid UTF-8 without NUL: credential helpers cannot store raw bytes\n",
+		},
+		{
+			name: "set nul", args: []string{"set", "n"}, stdin: "a\x00b", rc: 1,
+			err: "secret value must be valid UTF-8 without NUL: credential helpers cannot store raw bytes\n",
 		},
 		{name: "set empty stdin", args: []string{"set", "novalue"}, rc: 1, err: "secret value must not be empty\n"},
 		{

@@ -95,7 +95,7 @@ apart from the `docker login` credentials there.
 
 - Linux Docker Engine only (for now)
 - Trusts the daemon by peer UID, not by binary signature
-- Stores secrets via credential helpers, with the same limits as `docker login`: about 64 KiB of UTF-8;
+- Stores secrets via credential helpers, with the same limits as `docker login`: about 64 KiB of UTF-8 without NUL;
   `pass` also trims trailing newlines
 - Single user per host (the official Docker CE support has the same limitation)
 - No `docker-auth` or 1Password plugin
