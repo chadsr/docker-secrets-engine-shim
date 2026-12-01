@@ -8,6 +8,8 @@
 //	FAKE_HELPER_PREFIX when set, list returns keys prefixed with
 //	                  "Registry credentials for ", mimicking
 //	                  docker-credential-secretservice
+//	FAKE_HELPER_ERASE_MISSING when set, erasing an unknown key fails like docker-credential-pass
+//	FAKE_HELPER_GET_FAIL space-separated keys whose get fails
 package main
 
 import (
@@ -15,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -69,6 +72,10 @@ func main() {
 		save(state, creds)
 	case "get":
 		url := strings.TrimSpace(rest.String())
+		if _, ok := creds[url]; ok && slices.Contains(strings.Fields(os.Getenv("FAKE_HELPER_GET_FAIL")), url) {
+			fmt.Println("simulated failure")
+			os.Exit(1)
+		}
 		e, ok := creds[url]
 		if !ok {
 			fmt.Println(notFoundMessage)
@@ -81,6 +88,10 @@ func main() {
 		}{url, e.Username, e.Secret})
 	case "erase":
 		url := strings.TrimSpace(rest.String())
+		if _, ok := creds[url]; !ok && os.Getenv("FAKE_HELPER_ERASE_MISSING") != "" {
+			fmt.Printf("Error: %s is not in the password store.\n", url)
+			os.Exit(1)
+		}
 		delete(creds, url)
 		save(state, creds)
 	case "list":
