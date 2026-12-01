@@ -6,3 +6,6 @@ jactionlint = "latest"
 pkl = "latest"
 rumdl = "latest"
 zizmor = "latest"
+
+[settings]
+lockfile = true
