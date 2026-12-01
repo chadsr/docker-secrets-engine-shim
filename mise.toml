@@ -1,5 +1,6 @@
 [tools]
 editorconfig-checker = "latest"
+go = "1.27.4"
 golangci-lint = "latest"
 hk = "latest"
 jactionlint = "latest"
