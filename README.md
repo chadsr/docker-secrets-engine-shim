@@ -38,16 +38,17 @@ sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/lib/docker/nri-plugins/10-s
 
 ### Enable se:// resolution in containers
 
+Merge `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}` into `/etc/docker/daemon.json`:
+
 ```bash
 sudo install -d /etc/docker/nri/conf.d
 echo "uid: $(id -u)" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf   # secrets come from this user's store
-echo '{"nri-opts":{"enable":true,"plugin-path":"/usr/lib/docker/nri-plugins"}}' | sudo tee /etc/docker/daemon.json   # merge if one exists
 sudo systemctl restart docker
 ```
 
 ## Usage
 
-Start the daemon in the foreground, or as a user service with the unit from `packaging/systemd/user/`:
+Start the daemon (as a user service with the unit from `packaging/systemd/user/`, or in the foreground):
 
 ```bash
 docker-secrets-engine-shim
@@ -59,6 +60,7 @@ docker run --rm -e TOKEN=se://mytoken alpine sh -c 'echo $TOKEN'   # s3cr3t
 TOKEN=se://mytoken docker pass run -- env | grep TOKEN             # without dockerd
 ```
 
+`-e NAME=` stays empty; write `-e NAME=se://NAME`.
 `set id=value` also works, but leaves the value in shell history and the process list.
 
 ```text
@@ -80,6 +82,8 @@ One binary, three entry points, chosen by its file name:
 | `docker-pass` | Docker CLI plugin |
 | `10-secrets-engine` | dockerd NRI plugin |
 
+The daemon also listens on `$XDG_CACHE_HOME/docker-secrets-engine/engine.sock`, where Docker MCP connects.
+
 ## Security
 
 Secrets live in your credential helper store under `docker-pass://` keys,
@@ -90,11 +94,14 @@ apart from the `docker login` credentials there.
 
 ## Differences from the official engine
 
-- Stores secrets via credential helpers, so their limits apply as for `docker login`:
-  values up to about 64 KiB of valid UTF-8; `pass` also trims trailing newlines
+- Linux Docker Engine only (for now)
+- Trusts the daemon by peer UID, not by binary signature
+- Stores secrets via credential helpers, with the same limits as `docker login`: about 64 KiB of UTF-8 without NUL;
+  `pass` also trims trailing newlines
 - Single user per host (the official Docker CE support has the same limitation)
-- No `docker-auth` or 1Password plugin
+- No plugins beyond `docker pass` (`docker-auth`, 1Password, CI secrets) and no signed packages
 - No secret metadata: `docker pass set --metadata` fails
+- Containers with `se://` fail to start while the daemon is down
 
 ## Development
 

@@ -1,8 +1,10 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	clientresolver "github.com/docker/secrets-engine/client/api/resolver"
@@ -52,7 +54,15 @@ func (d *DaemonResolver) getSecrets(
 	defer cancel()
 
 	client := resolverv1rpc.NewResolverServiceClient(entry.Client, "http://unix")
-	return client.GetSecrets(ctx, req)
+	resp, err := client.GetSecrets(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	// The plugin's store is a map: unsorted, "first match wins" picks at random.
+	slices.SortFunc(resp.GetEnvelopes(), func(a, b *resolverv1.GetSecretsResponse_Envelope) int {
+		return cmp.Compare(a.GetId(), b.GetId())
+	})
+	return resp, nil
 }
 
 func (d *DaemonResolver) logResolve(pattern string, err error) {

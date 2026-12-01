@@ -56,15 +56,28 @@ func runDockerPass() {
 	ctx := commands.WithStore(context.Background(), store)
 
 	root := &cobra.Command{
-		Use:               cmdDockerPass,
+		Use:               "pass",
 		Short:             "Manage your local secrets",
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
+		// The display name puts "docker pass" in usage lines and command paths.
+		Annotations: map[string]string{cobra.CommandDisplayNameAnnotation: "docker pass"},
+		// An unknown command prints the help and exits 0.
+		Args: cobra.ArbitraryArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	// cmd.Println defaults to stderr; the official CLI prints to stdout.
+	// cmd.Println defaults to stderr; output belongs on stdout.
 	root.SetOut(os.Stdout)
 	root.SetHelpCommand(&cobra.Command{Hidden: true})
+	// Flag errors print the usage, without [flags], and exit 125.
+	root.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
+		usage := c.DisplayName()
+		if c.HasParent() {
+			usage = c.Parent().CommandPath() + " " + c.Use
+		}
+		return flagError{fmt.Errorf("%w\n\nUsage:  %s\n\nRun '%s --help' for more information", err, usage, c.CommandPath())}
+	})
 	// The SDK defaults to Docker Desktop's socket; ours is the daemon's abstract one.
 	socketPath := apiconfig.StandaloneSocketPath()
 	socket := []commands.ClientOption{commands.WithSocketPath(socketPath)}
@@ -82,12 +95,30 @@ func runDockerPass() {
 		commands.VersionCommand(commands.VersionInfo{Version: version, Commit: commit}),
 		pluginsCommand(),
 	)
+	// The SDK's help text describes its keychain, binary values, metadata and Docker Desktop: none apply here.
+	short := map[string]string{"ls": "List secrets", "rm": "Remove secrets"}
+	for _, c := range root.Commands() {
+		c.Long, c.Example = "", ""
+		if f := c.Flags().Lookup("metadata"); f != nil {
+			f.Hidden = true
+		}
+		if s := short[c.Name()]; s != "" {
+			c.Short = s
+		}
+	}
 	root.SetArgs(args)
 	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		var flagErr flagError
+		if errors.As(err, &flagErr) {
+			os.Exit(125)
+		}
 		os.Exit(1)
 	}
 }
+
+// flagError marks a flag error, which exits 125.
+type flagError struct{ error }
 
 // checkDaemonPeer fails only on a foreign listener: an unreachable daemon is the SDK's error to report.
 func checkDaemonPeer(ctx context.Context, socketPath string, uid uint32) error {
@@ -149,9 +180,10 @@ func pluginsCommand() *cobra.Command {
 
 func pluginsListCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "ls",
-		Short: "List registered secrets engine plugins.",
-		Args:  cobra.NoArgs,
+		Use:     "ls",
+		Aliases: []string{"list"},
+		Short:   "List registered secrets engine plugins.",
+		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c, err := client.New()
 			if err != nil {

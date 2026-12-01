@@ -3,14 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 )
@@ -106,4 +110,69 @@ func TestSecondStartDoesNotDisturbLiveDaemon(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { resp.Body.Close() })
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestHarden(t *testing.T) {
+	require.NoError(t, harden())
+	dumpable, _, errno := unix.RawSyscall6(unix.SYS_PRCTL, unix.PR_GET_DUMPABLE, 0, 0, 0, 0, 0)
+	require.Zero(t, errno)
+	assert.Zero(t, dumpable)
+}
+
+// A signal ends in a nil error, a plugin exit in an error; neither leaves a socket file.
+func TestServeUntilStopped(t *testing.T) {
+	socketFiles := func(t *testing.T, dir string) []string {
+		t.Helper()
+		names, err := filepath.Glob(filepath.Join(dir, "*.sock"))
+		require.NoError(t, err)
+		return names
+	}
+	newStoppedDaemon := func(t *testing.T) (*daemon.Server, net.Listener, net.Listener, string) {
+		t.Helper()
+		dir := t.TempDir()
+		abstract, err := daemon.ListenUnix(filepath.Join(dir, "abstract.sock"))
+		require.NoError(t, err)
+		fsSock := filepath.Join(dir, "engine.sock")
+		fs, err := daemon.ListenUnix(fsSock)
+		require.NoError(t, err)
+		return daemon.NewServer(fsSock, engineName, version, commit, date), abstract, fs, dir
+	}
+
+	t.Run("signal exits cleanly", func(t *testing.T) {
+		srv, abstract, fs, dir := newStoppedDaemon(t)
+		sigCh := make(chan os.Signal, 1)
+		sigCh <- syscall.SIGTERM
+
+		require.NoError(t, serveUntilStopped(srv, abstract, fs, sigCh, make(chan error)))
+		require.Empty(t, socketFiles(t, dir))
+	})
+
+	t.Run("a crashed plugin is an error", func(t *testing.T) {
+		srv, abstract, fs, dir := newStoppedDaemon(t)
+		pluginEnded := make(chan error, 1)
+		pluginEnded <- errors.New("docker-pass plugin stopped")
+
+		err := serveUntilStopped(srv, abstract, fs, make(chan os.Signal), pluginEnded)
+		require.EqualError(t, err, "docker-pass plugin stopped")
+		require.Empty(t, socketFiles(t, dir))
+	})
+
+	// Seen first when systemd's signal to the plugin lands before the daemon's own.
+	t.Run("a signaled plugin is a stop", func(t *testing.T) {
+		srv, abstract, fs, _ := newStoppedDaemon(t)
+		pluginEnded := make(chan error, 1)
+		pluginEnded <- nil
+
+		require.NoError(t, serveUntilStopped(srv, abstract, fs, make(chan os.Signal), pluginEnded))
+	})
+}
+
+func TestExitCause(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
+		assert.NoError(t, exitCause(syscall.WaitStatus(sig)), "signal %d", sig)
+	}
+	// wait4 keeps the exit status in the bits above the signal number.
+	for _, ws := range []syscall.WaitStatus{1 << 8, syscall.WaitStatus(syscall.SIGKILL)} {
+		assert.EqualError(t, exitCause(ws), "docker-pass plugin stopped")
+	}
 }

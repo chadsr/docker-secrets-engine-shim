@@ -2,8 +2,10 @@ package daemon
 
 import (
 	"context"
+	"errors"
 
 	pluginsv1 "github.com/docker/secrets-engine/client/api/plugins/v1"
+	rpc "github.com/docker/secrets-engine/plugin/rpc"
 )
 
 type ManagementService struct {
@@ -32,13 +34,23 @@ func (m *ManagementService) ListPlugins(
 }
 
 func (m *ManagementService) EnablePlugin(
-	_ context.Context, _ *pluginsv1.EnablePluginRequest,
+	_ context.Context, req *pluginsv1.EnablePluginRequest,
 ) (*pluginsv1.EnablePluginResponse, error) {
-	return &pluginsv1.EnablePluginResponse{}, nil
+	return nil, m.pluginConfigError(req.GetName())
 }
 
 func (m *ManagementService) DisablePlugin(
-	_ context.Context, _ *pluginsv1.DisablePluginRequest,
+	_ context.Context, req *pluginsv1.DisablePluginRequest,
 ) (*pluginsv1.DisablePluginResponse, error) {
-	return &pluginsv1.DisablePluginResponse{}, nil
+	return nil, m.pluginConfigError(req.GetName())
+}
+
+// pluginConfigError: no shim plugin is configurable, and an unknown name is not found.
+func (m *ManagementService) pluginConfigError(name string) error {
+	for _, e := range m.Registry.List() {
+		if e.Name == name {
+			return rpc.NewError(rpc.CodeFailedPrecondition, errors.New("plugin not configurable"))
+		}
+	}
+	return rpc.NewError(rpc.CodeNotFound, errors.New("plugin not found"))
 }

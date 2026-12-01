@@ -33,20 +33,27 @@ func TestManagementService_ListPlugins_empty(t *testing.T) {
 	assert.Empty(t, resp.GetPlugins())
 }
 
-func TestManagementService_EnablePlugin(t *testing.T) {
+// Both RPCs answer the same; the code is part of the error text.
+func TestManagementService_PluginConfigChanges(t *testing.T) {
 	registry := NewRegistry()
+	registry.Register("docker-pass", "v1.0.0", secrets.MustParsePattern("**"), nil)
 	svc := &ManagementService{Registry: registry}
 
-	resp, err := svc.EnablePlugin(t.Context(), (&pluginsv1.EnablePluginRequest{}))
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-}
-
-func TestManagementService_DisablePlugin(t *testing.T) {
-	registry := NewRegistry()
-	svc := &ManagementService{Registry: registry}
-
-	resp, err := svc.DisablePlugin(t.Context(), (&pluginsv1.DisablePluginRequest{}))
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
+	for name, tc := range map[string]struct {
+		plugin string
+		want   string
+	}{
+		"registered": {"docker-pass", "failed_precondition: plugin not configurable"},
+		"unknown":    {"nope", "not_found: plugin not found"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			enable, disable := &pluginsv1.EnablePluginRequest{}, &pluginsv1.DisablePluginRequest{}
+			enable.SetName(tc.plugin)
+			disable.SetName(tc.plugin)
+			_, err := svc.EnablePlugin(t.Context(), enable)
+			assert.EqualError(t, err, tc.want)
+			_, err = svc.DisablePlugin(t.Context(), disable)
+			assert.EqualError(t, err, tc.want)
+		})
+	}
 }

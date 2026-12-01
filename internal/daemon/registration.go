@@ -31,7 +31,7 @@ func (s *RegistrationService) RegisterPlugin(
 		return nil, rpc.NewError(rpc.CodeInvalidArgument, fmt.Errorf("invalid plugin name %q: %w", name, err))
 	}
 
-	// The official client drops plugins whose version does not parse.
+	// Clients drop plugins whose version does not parse.
 	version := req.GetVersion()
 	if _, err := apiversion.NewVersion(version); err != nil {
 		return nil, rpc.NewError(rpc.CodeInvalidArgument, fmt.Errorf("invalid plugin version %q: %w", version, err))

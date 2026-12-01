@@ -1,6 +1,7 @@
 package credstore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -98,9 +99,9 @@ func (s *credStore) Save(_ context.Context, id secrets.ID, secret secrets.Secret
 	if len(val) == 0 {
 		return secrets.ErrEmptySecret
 	}
-	// The helper protocol is JSON, which would silently turn other bytes into U+FFFD.
-	if !utf8.Valid(val) {
-		return errors.New("secret value must be valid UTF-8: credential helpers cannot store raw bytes")
+	// The helper protocol is JSON, which would silently turn other bytes into U+FFFD; keyrings stop at NUL.
+	if !utf8.Valid(val) || bytes.IndexByte(val, 0) >= 0 {
+		return errors.New("secret value must be valid UTF-8 without NUL: credential helpers cannot store raw bytes")
 	}
 	if len(secret.Metadata()) > 0 {
 		return errors.New("metadata is not supported: credential helpers cannot store it")

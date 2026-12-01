@@ -31,7 +31,7 @@ func TestCheckDaemonPeer(t *testing.T) {
 	assert.NoError(t, checkDaemonPeer(context.Background(), missing, uid), "nobody listening is for the SDK to report")
 }
 
-// TestDockerPassStoreCommandsMatchOfficial pins store-only CLI output to the official engine's.
+// TestDockerPassStoreCommandsMatchOfficial pins the output of the store-only commands.
 // Daemon-dependent commands are left out: they would reach the real daemon.
 func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 	// Both the CLI and the fake helper are this test binary, re-exec'd.
@@ -54,16 +54,17 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 	)
 
 	type step struct {
-		name   string
-		args   []string
-		stdin  string
-		absent string // ID that must not be in the store first: rm only skips the daemon while it is missing
-		rc     int
-		out    string // exact stdout
-		outHas string // substring of stdout, for output that embeds build info
-		err    string // exact stderr
+		name       string
+		args       []string
+		stdin      string
+		absent     string // ID that must not be in the store first: rm only skips the daemon while it is missing
+		rc         int
+		out        string   // exact stdout
+		outHas     string   // substring of stdout, for output that embeds build info
+		outWithout []string // none of these in stdout
+		err        string   // exact stderr
 	}
-	// Steps share one store and run in order. Expected values are the official binary's output.
+	// Steps share one store and run in order.
 	steps := []step{
 		{name: "set", args: []string{"set", "a=b"}, rc: 0},
 		{name: "get", args: []string{"get", "a"}, rc: 0, out: "ID: a\nValue: **********\n"},
@@ -72,7 +73,11 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 		// The helper protocol is JSON, which would corrupt such a value instead of failing.
 		{
 			name: "set invalid utf8", args: []string{"set", "u"}, stdin: "\xff", rc: 1,
-			err: "secret value must be valid UTF-8: credential helpers cannot store raw bytes\n",
+			err: "secret value must be valid UTF-8 without NUL: credential helpers cannot store raw bytes\n",
+		},
+		{
+			name: "set nul", args: []string{"set", "n"}, stdin: "a\x00b", rc: 1,
+			err: "secret value must be valid UTF-8 without NUL: credential helpers cannot store raw bytes\n",
 		},
 		{name: "set empty stdin", args: []string{"set", "novalue"}, rc: 1, err: "secret value must not be empty\n"},
 		{
@@ -106,6 +111,33 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 			name: "set with JSON metadata", args: []string{"set", "p6"}, stdin: `{"secret":"v","metadata":{"k":"v"}}`, rc: 1,
 			err: "metadata is not supported: credential helpers cannot store it\n",
 		},
+		// An unknown command prints the help; a flag error exits 125 with usage.
+		{
+			name: "unknown command", args: []string{"bogus"}, rc: 0,
+			outHas: "Usage:\n  docker pass [flags]\n  docker pass [command]",
+		},
+		{
+			name: "flag error", args: []string{"set", "-lead=x"}, rc: 125,
+			err: "unknown shorthand flag: 'l' in -lead=x\n\nUsage:  docker pass set id[=value]\n\n" +
+				"Run 'docker pass set --help' for more information\n",
+		},
+		{
+			name: "flag error on root", args: []string{"--bogus"}, rc: 125,
+			err: "unknown flag: --bogus\n\nUsage:  docker pass\n\nRun 'docker pass --help' for more information\n",
+		},
+		// The SDK's help text describes its keychain, binary values, metadata and Docker Desktop.
+		{
+			name: "set help", args: []string{"set", "--help"}, rc: 0, outHas: "Usage:",
+			outWithout: []string{"metadata", "keychain", "binary"},
+		},
+		{
+			name: "run help", args: []string{"run", "--help"}, rc: 0, outHas: "Usage:",
+			outWithout: []string{"Docker Desktop", "```"},
+		},
+		{
+			name: "help", args: []string{"--help"}, rc: 0, outHas: "Usage:",
+			outWithout: []string{"keychain"},
+		},
 	}
 
 	for _, st := range steps {
@@ -136,6 +168,9 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 				assert.Equal(t, st.out, stdout.String())
 			}
 			assert.Equal(t, st.err, stderr.String())
+			for _, s := range st.outWithout {
+				assert.NotContains(t, stdout.String(), s)
+			}
 		})
 	}
 }

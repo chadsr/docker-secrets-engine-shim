@@ -252,8 +252,9 @@ func conformance(t *testing.T, b *backend) {
 		require.NoError(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("kept"))))
 		assert.ErrorIs(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue(nil)), secrets.ErrEmptySecret)
 		assert.ErrorIs(t, b.store.Upsert(ctx, id(t, "empty"), pass.NewPassValue(nil)), secrets.ErrEmptySecret)
-		// JSON would corrupt it: helpers cannot store raw bytes.
+		// JSON would corrupt one, a keyring would truncate the other: helpers cannot store raw bytes.
 		assert.Error(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("\xff"))))
+		assert.Error(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("a\x00b"))))
 		assert.Equal(t, "kept", get(t, "empty"))
 	})
 
@@ -340,15 +341,11 @@ func conformance(t *testing.T, b *backend) {
 
 	// Helper limits, pinned so a change is deliberate.
 	t.Run("KnownLimits", func(t *testing.T) {
-		switch b.name {
-		case "pass":
+		if b.name == "pass" {
 			require.NoError(t, b.store.Save(ctx, id(t, "trim"), pass.NewPassValue([]byte("l1\n\r"))))
 			assert.Equal(t, "l1", get(t, "trim"), "docker-credential-pass trims trailing newlines")
 			assert.Error(t, b.store.Save(ctx, id(t, strings.Repeat("a", 200)), pass.NewPassValue([]byte("v"))),
 				"the base64 entry name exceeds the filename limit")
-		case "secretservice":
-			require.NoError(t, b.store.Save(ctx, id(t, "nul"), pass.NewPassValue([]byte("a\x00b"))))
-			assert.Equal(t, "a", get(t, "nul"), "libsecret truncates at NUL")
 		}
 	})
 }
