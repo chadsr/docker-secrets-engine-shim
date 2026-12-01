@@ -1,8 +1,8 @@
 VERSION  ?= $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null || echo v0.0.0-dev)
-COMMIT   := $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
+COMMIT   := $(shell git rev-parse HEAD 2>/dev/null || echo none)
 DATE     := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 BUILD_FLAGS := -buildmode=pie -trimpath -mod=readonly -modcacherw
-LDFLAGS  := -ldflags "-X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)"
+LDFLAGS  := -ldflags "-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)"
 
 BINS := docker-secrets-engine-shim
 
@@ -22,7 +22,6 @@ test:
 test-ci:
 	go test -v -race -coverprofile=coverage.txt ./...
 
-# Real pass and secretservice backends; needs pass, gpg, gnome-keyring, dbus and libsecret headers.
-# -count=1 skips Go's test cache.
+# needs pass, gpg, gnome-keyring, dbus and libsecret headers
 test-integration:
 	go test -race -count=1 -v -tags integration ./internal/credstore
