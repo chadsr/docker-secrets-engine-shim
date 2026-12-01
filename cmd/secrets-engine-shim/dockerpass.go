@@ -95,6 +95,17 @@ func runDockerPass() {
 		commands.VersionCommand(commands.VersionInfo{Version: version, Commit: commit}),
 		pluginsCommand(),
 	)
+	// The SDK's help text describes its keychain, binary values, metadata and Docker Desktop: none apply here.
+	short := map[string]string{"ls": "List secrets", "rm": "Remove secrets"}
+	for _, c := range root.Commands() {
+		c.Long, c.Example = "", ""
+		if f := c.Flags().Lookup("metadata"); f != nil {
+			f.Hidden = true
+		}
+		if s := short[c.Name()]; s != "" {
+			c.Short = s
+		}
+	}
 	root.SetArgs(args)
 	if err := root.ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, err)

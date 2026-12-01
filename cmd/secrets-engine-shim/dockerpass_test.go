@@ -54,14 +54,15 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 	)
 
 	type step struct {
-		name   string
-		args   []string
-		stdin  string
-		absent string // ID that must not be in the store first: rm only skips the daemon while it is missing
-		rc     int
-		out    string // exact stdout
-		outHas string // substring of stdout, for output that embeds build info
-		err    string // exact stderr
+		name       string
+		args       []string
+		stdin      string
+		absent     string // ID that must not be in the store first: rm only skips the daemon while it is missing
+		rc         int
+		out        string   // exact stdout
+		outHas     string   // substring of stdout, for output that embeds build info
+		outWithout []string // none of these in stdout
+		err        string   // exact stderr
 	}
 	// Steps share one store and run in order.
 	steps := []step{
@@ -124,6 +125,19 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 			name: "flag error on root", args: []string{"--bogus"}, rc: 125,
 			err: "unknown flag: --bogus\n\nUsage:  docker pass\n\nRun 'docker pass --help' for more information\n",
 		},
+		// The SDK's help text describes its keychain, binary values, metadata and Docker Desktop.
+		{
+			name: "set help", args: []string{"set", "--help"}, rc: 0, outHas: "Usage:",
+			outWithout: []string{"metadata", "keychain", "binary"},
+		},
+		{
+			name: "run help", args: []string{"run", "--help"}, rc: 0, outHas: "Usage:",
+			outWithout: []string{"Docker Desktop", "```"},
+		},
+		{
+			name: "help", args: []string{"--help"}, rc: 0, outHas: "Usage:",
+			outWithout: []string{"keychain"},
+		},
 	}
 
 	for _, st := range steps {
@@ -154,6 +168,9 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 				assert.Equal(t, st.out, stdout.String())
 			}
 			assert.Equal(t, st.err, stderr.String())
+			for _, s := range st.outWithout {
+				assert.NotContains(t, stdout.String(), s)
+			}
 		})
 	}
 }
