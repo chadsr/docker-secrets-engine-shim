@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
@@ -16,29 +15,37 @@ import (
 
 	"github.com/docker/cli/cli/config/configfile"
 	"github.com/docker/docker-credential-helpers/client"
+	"github.com/docker/docker-credential-helpers/credentials"
 
 	pass "github.com/docker/secrets-engine/plugins/pass/store"
 	"github.com/docker/secrets-engine/secrets"
+
+	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
 )
 
-var fakeHelperPath string
+// testHelperEnv names the helper this test binary acts as when re-exec'd: "fake" or a key in realHelpers.
+const testHelperEnv = "CREDSTORE_TEST_HELPER"
 
+var (
+	testBin     string
+	realHelpers = map[string]credentials.Helper{}
+)
+
+// TestMain doubles as the helper process, so tests need no `go build`.
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "credstore-fakehelper")
-	if err != nil {
+	var err error
+	if testBin, err = os.Executable(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	bin := filepath.Join(dir, "docker-credential-fake")
-	out, err := exec.Command("go", "build", "-o", bin, "./testdata/fakehelper").CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "building fake helper: %v\n%s", err, out)
-		os.Exit(1)
+	switch name := os.Getenv(testHelperEnv); {
+	case name == "fake":
+		os.Exit(fakehelper.Run())
+	case realHelpers[name] != nil:
+		credentials.Serve(realHelpers[name])
+		os.Exit(0)
 	}
-	fakeHelperPath = bin
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
 // newTestStore backs a store with the fake helper via absolute path; not parallel-safe (FAKE_HELPER_STATE is shared).
@@ -58,7 +65,9 @@ func storeWithState(t *testing.T, entries map[string]map[string]string) secrets.
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(stateFile, seed, 0o600))
 	t.Setenv("FAKE_HELPER_STATE", stateFile)
-	return New(client.NewShellProgramFunc(fakeHelperPath))
+	return New(client.NewShellProgramFuncWithEnv(testBin, &map[string]string{
+		testHelperEnv: "fake", "GORACE": fakehelper.FastExit,
+	}))
 }
 
 // fakeState returns what the fake helper has stored, keyed by server URL.
