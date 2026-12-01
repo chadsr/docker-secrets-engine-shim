@@ -39,7 +39,7 @@ jobs:
         with:
           path: ~/.local/share/mise
           key: ${{ steps.mise-versions.outputs.key }}
-      - run: mise install
+      - run: mise install --locked
       - run: hk check --all
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
