@@ -42,7 +42,7 @@ func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (
 	socketPath := standaloneSocketPath(uid)
 	p.client, err = seclient.New(
 		seclient.WithSocketPath(socketPath),
-		seclient.WithDialContext(daemon.DialPeer(uint32(uid))),
+		seclient.WithDialContext(daemon.DialPeer(uid)),
 		seclient.WithTimeout(nriResolveTimeout),
 	)
 	if err != nil {
@@ -112,11 +112,11 @@ func (p *nriPlugin) onClose() {
 	os.Exit(1)
 }
 
-func standaloneSocketPath(uid int) string {
+func standaloneSocketPath(uid uint32) string {
 	return fmt.Sprintf("@docker-secrets-engine/%d/daemon.sock", uid)
 }
 
-func resolveUID(cfgStr, confFile string) (int, error) {
+func resolveUID(cfgStr, confFile string) (uint32, error) {
 	if uid := uidFromConfigString(cfgStr); uid > 0 {
 		return uid, nil
 	}
@@ -131,15 +131,15 @@ func resolveUID(cfgStr, confFile string) (int, error) {
 	return uid, nil
 }
 
-func uidFromConfigString(s string) int {
+func uidFromConfigString(s string) uint32 {
 	for _, line := range strings.Split(s, "\n") {
 		k, v, ok := strings.Cut(line, ":")
 		if !ok || strings.TrimSpace(k) != "uid" {
 			continue
 		}
-		uid, err := strconv.Atoi(strings.TrimSpace(v))
+		uid, err := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
 		if err == nil && uid > 0 {
-			return uid
+			return uint32(uid)
 		}
 	}
 	return 0
