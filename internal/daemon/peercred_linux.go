@@ -3,12 +3,18 @@
 package daemon
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 )
+
+// ErrUntrustedPeer: the listener runs as another user. Abstract sockets carry no owner, so anyone can bind one.
+var ErrUntrustedPeer = errors.New("daemon socket is served by another user")
 
 // allowedPeerUID accepts the daemon owner's uid and root (dockerd's NRI plugin).
 func allowedPeerUID(peer, owner uint32) bool {
@@ -48,6 +54,21 @@ func (l *peerCredListener) Accept() (net.Conn, error) {
 			l.logf("closing untrusted connection from uid %d (pid %d)", cred.Uid, cred.Pid)
 			conn.Close()
 			continue
+		}
+		return conn, nil
+	}
+}
+
+// DialPeer returns a dialer that connects only to listeners running as uid.
+func DialPeer(uid uint32) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if cred := peerCred(conn); cred == nil || cred.Uid != uid {
+			conn.Close()
+			return nil, fmt.Errorf("%w: %s", ErrUntrustedPeer, addr)
 		}
 		return conn, nil
 	}

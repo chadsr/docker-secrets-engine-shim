@@ -13,6 +13,7 @@ import (
 	"github.com/containerd/nri/pkg/stub"
 	"github.com/sirupsen/logrus"
 
+	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 	seclient "github.com/docker/secrets-engine/client"
 	"github.com/docker/secrets-engine/secrets"
 )
@@ -41,6 +42,7 @@ func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (
 	socketPath := standaloneSocketPath(uid)
 	p.client, err = seclient.New(
 		seclient.WithSocketPath(socketPath),
+		seclient.WithDialContext(daemon.DialPeer(uint32(uid))),
 		seclient.WithTimeout(nriResolveTimeout),
 	)
 	if err != nil {

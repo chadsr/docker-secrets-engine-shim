@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,7 +14,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
+	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 )
+
+func TestCheckDaemonPeer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon.sock")
+	l, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	t.Cleanup(func() { l.Close() })
+
+	uid := uint32(os.Getuid())
+	require.NoError(t, checkDaemonPeer(context.Background(), path, uid))
+	assert.ErrorIs(t, checkDaemonPeer(context.Background(), path, uid+1), daemon.ErrUntrustedPeer)
+
+	missing := filepath.Join(t.TempDir(), "missing.sock")
+	assert.NoError(t, checkDaemonPeer(context.Background(), missing, uid), "nobody listening is for the SDK to report")
+}
 
 // TestDockerPassStoreCommandsMatchOfficial pins store-only CLI output to the official engine's.
 // Daemon-dependent commands are left out: they would reach the real daemon.
