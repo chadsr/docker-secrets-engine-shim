@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 const (
 	testDockerPass = "docker-pass"            // argv[0] when re-exec'd as the CLI, see dockerpass_test.go
 	testFakeHelper = "docker-credential-fake" // argv[0] when symlinked on PATH as the fake credential helper
+
+	// testPluginLifetimeMS makes a re-exec'd plugin exit after that long, see TestPluginExitIsReported.
+	testPluginLifetimeMS = "TEST_PLUGIN_LIFETIME_MS"
 )
 
 func TestMain(m *testing.M) {
@@ -24,15 +28,21 @@ func TestMain(m *testing.M) {
 	case testFakeHelper:
 		os.Exit(fakehelper.Run())
 	case testDockerPass:
+		if ms, _ := strconv.Atoi(os.Getenv(testPluginLifetimeMS)); ms > 0 {
+			go func() {
+				time.Sleep(time.Duration(ms) * time.Millisecond)
+				os.Exit(1)
+			}()
+		}
 		runDockerPass()
 		return
 	}
 	os.Exit(m.Run())
 }
 
-// Exercises the launch wiring an SDK upgrade can silently break:
-// fd passing, PluginConfigFromEngine, yamux registration.
-func TestStartPluginHandshake(t *testing.T) {
+// startTestPlugin launches the plugin against a throwaway daemon and waits for its registration.
+func startTestPlugin(t *testing.T) (*daemon.Server, <-chan struct{}) {
+	t.Helper()
 	// The child reads the Docker config: point it at an empty one.
 	t.Setenv("DOCKER_CONFIG", t.TempDir())
 	socketPath := filepath.Join(t.TempDir(), "test.sock")
@@ -44,8 +54,8 @@ func TestStartPluginHandshake(t *testing.T) {
 		return err == nil
 	}, 5*time.Second, 10*time.Millisecond)
 
-	require.NoError(t, startPlugin(logrus.WithField("component", "test"), srv))
-
+	exited, err := startPlugin(logrus.WithField("component", "test"), srv)
+	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		for _, p := range srv.Registry.List() {
 			if p.Name == cmdDockerPass && p.Client != nil && p.Version != "" {
@@ -54,4 +64,23 @@ func TestStartPluginHandshake(t *testing.T) {
 		}
 		return false
 	}, 15*time.Second, 50*time.Millisecond, "plugin did not register with the daemon")
+	return srv, exited
+}
+
+// Exercises the launch wiring an SDK upgrade can silently break:
+// fd passing, PluginConfigFromEngine, yamux registration.
+func TestStartPluginHandshake(t *testing.T) {
+	startTestPlugin(t)
+}
+
+// A dead plugin is reported, so the daemon exits instead of answering not-found.
+func TestPluginExitIsReported(t *testing.T) {
+	t.Setenv(testPluginLifetimeMS, "2000")
+	_, exited := startTestPlugin(t)
+
+	select {
+	case <-exited:
+	case <-time.After(15 * time.Second):
+		t.Fatal("plugin exit was not reported")
+	}
 }

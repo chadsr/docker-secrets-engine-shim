@@ -13,6 +13,7 @@ import (
 
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 	apiconfig "github.com/docker/secrets-engine/client/config"
@@ -50,6 +51,9 @@ func daemonMain() {
 
 	srv := daemon.NewServer(abstractSock, engineName, version, commit, date)
 	logger := srv.Logger
+	if err := harden(); err != nil {
+		logger.WithError(err).Fatal("harden daemon process")
+	}
 
 	// The abstract socket is exclusive: bind it first, so a second instance fails before the filesystem one.
 	abstractListener, err := daemon.ListenUnix(abstractSock)
@@ -67,43 +71,85 @@ func daemonMain() {
 		logger.Warnf("chmod %s: %v", fsSock, err)
 	}
 	go func() {
-		if err := srv.Serve(fsListener); err != nil && !errors.Is(err, http.ErrServerClosed) &&
-			!errors.Is(err, net.ErrClosed) {
+		if err := serveErr(srv.Serve(fsListener)); err != nil {
 			logger.WithError(err).Error("filesystem socket serve loop died")
 		}
 	}()
 
-	if err := startPlugin(logger, srv); err != nil {
+	pluginExited, err := startPlugin(logger, srv)
+	if err != nil {
 		abstractListener.Close()
 		fsListener.Close()
-		os.Remove(fsSock)
+		srv.Close()
 		logger.Fatalf("could not start docker-pass plugin: %v", err)
 	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
-	go func() {
-		<-sigCh
-		logger.Info("shutting down")
-		abstractListener.Close()
-		fsListener.Close()
-		os.Remove(fsSock)
-		srv.Close()
-	}()
-
 	logger.Infof("listening on %s and %s", abstractSock, fsSock)
-	if err := srv.Serve(abstractListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		os.Remove(fsSock)
+	if err := serveUntilStopped(srv, abstractListener, fsListener, sigCh, pluginExited); err != nil {
 		logger.Fatal(err)
 	}
 }
 
+// serveUntilStopped returns nil on a signal and an error on a plugin exit,
+// so the daemon exits 1 and the unit restarts it.
+func serveUntilStopped(
+	srv *daemon.Server, abstractListener, fsListener net.Listener, sigCh <-chan os.Signal, pluginExited <-chan struct{},
+) error {
+	cause := make(chan error, 1)
+	go func() {
+		var err error
+		select {
+		case <-sigCh:
+		case <-pluginExited:
+			err = errors.New("docker-pass plugin stopped")
+		}
+		// systemd signals the whole cgroup, so the plugin exits with the daemon: the signal wins.
+		select {
+		case <-sigCh:
+			err = nil
+		default:
+		}
+		if err == nil {
+			srv.Logger.Info("shutting down")
+		}
+		// Closing the listeners unlinks the socket files.
+		abstractListener.Close()
+		fsListener.Close()
+		srv.Close()
+		cause <- err
+	}()
+
+	if err := serveErr(srv.Serve(abstractListener)); err != nil {
+		return err
+	}
+	return <-cause
+}
+
+// serveErr drops the errors a shutdown produces.
+func serveErr(err error) error {
+	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
+}
+
+// harden: no core dumps, no ptrace or /proc/<pid>/mem.
+func harden() error {
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return err
+	}
+	return unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0})
+}
+
 // startPlugin spawns this binary as the docker-pass plugin subprocess.
-func startPlugin(logger *logrus.Entry, srv *daemon.Server) error {
+// The returned channel is closed once the plugin has exited.
+func startPlugin(logger *logrus.Entry, srv *daemon.Server) (<-chan struct{}, error) {
 	self, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("resolving executable path: %w", err)
+		return nil, fmt.Errorf("resolving executable path: %w", err)
 	}
 
 	cmd := exec.Command(self)
@@ -112,7 +158,7 @@ func startPlugin(logger *logrus.Entry, srv *daemon.Server) error {
 
 	localConn, fdWrapper, err := ipc.NewConnectionPair(cmd)
 	if err != nil {
-		return fmt.Errorf("creating connection pair: %w", err)
+		return nil, fmt.Errorf("creating connection pair: %w", err)
 	}
 
 	launchCfg := ipc.PluginConfigFromEngine{
@@ -122,17 +168,19 @@ func startPlugin(logger *logrus.Entry, srv *daemon.Server) error {
 	}
 	cfgStr, err := launchCfg.ToString()
 	if err != nil {
-		return fmt.Errorf("marshaling plugin config: %w", err)
+		return nil, fmt.Errorf("marshaling plugin config: %w", err)
 	}
 	cmd.Env = append(os.Environ(), pluginapi.PluginLaunchedByEngineVar+"="+cfgStr)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("starting plugin subprocess: %w", err)
+		return nil, fmt.Errorf("starting plugin subprocess: %w", err)
 	}
 
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		ref := &daemon.PluginClientRef{}
 		closer, client, err := ipc.NewServerIPC(logger, localConn, daemon.TagPluginClient(srv.Mux(), ref), nil)
 		if err != nil {
@@ -147,5 +195,5 @@ func startPlugin(logger *logrus.Entry, srv *daemon.Server) error {
 	}()
 
 	logger.Infof("started docker-pass plugin (pid %d)", cmd.Process.Pid)
-	return nil
+	return exited, nil
 }

@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 )
@@ -106,4 +109,60 @@ func TestSecondStartDoesNotDisturbLiveDaemon(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { resp.Body.Close() })
 	require.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestHarden(t *testing.T) {
+	require.NoError(t, harden())
+	dumpable, _, errno := unix.RawSyscall6(unix.SYS_PRCTL, unix.PR_GET_DUMPABLE, 0, 0, 0, 0, 0)
+	require.Zero(t, errno)
+	assert.Zero(t, dumpable)
+}
+
+// A signal ends in a nil error, a plugin exit in an error; neither leaves a socket file.
+func TestServeUntilStopped(t *testing.T) {
+	socketFiles := func(t *testing.T, dir string) []string {
+		t.Helper()
+		names, err := filepath.Glob(filepath.Join(dir, "*.sock"))
+		require.NoError(t, err)
+		return names
+	}
+	newStoppedDaemon := func(t *testing.T) (*daemon.Server, net.Listener, net.Listener, string) {
+		t.Helper()
+		dir := t.TempDir()
+		abstract, err := daemon.ListenUnix(filepath.Join(dir, "abstract.sock"))
+		require.NoError(t, err)
+		fsSock := filepath.Join(dir, "engine.sock")
+		fs, err := daemon.ListenUnix(fsSock)
+		require.NoError(t, err)
+		return daemon.NewServer(fsSock, engineName, version, commit, date), abstract, fs, dir
+	}
+
+	t.Run("signal exits cleanly", func(t *testing.T) {
+		srv, abstract, fs, dir := newStoppedDaemon(t)
+		sigCh := make(chan os.Signal, 1)
+		sigCh <- syscall.SIGTERM
+
+		require.NoError(t, serveUntilStopped(srv, abstract, fs, sigCh, make(chan struct{})))
+		require.Empty(t, socketFiles(t, dir))
+	})
+
+	t.Run("plugin exit is an error", func(t *testing.T) {
+		srv, abstract, fs, dir := newStoppedDaemon(t)
+		pluginExited := make(chan struct{})
+		close(pluginExited)
+
+		err := serveUntilStopped(srv, abstract, fs, make(chan os.Signal), pluginExited)
+		require.EqualError(t, err, "docker-pass plugin stopped")
+		require.Empty(t, socketFiles(t, dir))
+	})
+
+	t.Run("a signal outranks a plugin exit", func(t *testing.T) {
+		srv, abstract, fs, _ := newStoppedDaemon(t)
+		pluginExited := make(chan struct{})
+		close(pluginExited)
+		sigCh := make(chan os.Signal, 1)
+		sigCh <- syscall.SIGTERM
+
+		require.NoError(t, serveUntilStopped(srv, abstract, fs, sigCh, pluginExited))
+	})
 }
