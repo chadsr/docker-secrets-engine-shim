@@ -1,6 +1,7 @@
 [tools]
 editorconfig-checker = "latest"
 golangci-lint = "latest"
+hk = "latest"
 jactionlint = "latest"
 pkl = "latest"
 rumdl = "latest"

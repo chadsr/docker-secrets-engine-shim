@@ -4,7 +4,6 @@ import "package://github.com/jdx/hk/releases/download/v2.14.0/hk@2.14.0#/Builtin
 // Using a coding agent? See https://hk.jdx.dev/agents
 
 local linters = new Mapping {
-  // Markdown is rumdl's: it knows badges and tables cannot be wrapped.
   ["editorconfig-checker"] = (Builtins.editorconfig_checker) { exclude = List("*.md") }
   ["go_fmt"] = Builtins.go_fmt
   ["golangci_lint_fmt"] = Builtins.golangci_lint_fmt
