@@ -3,7 +3,9 @@
 package daemon
 
 import (
+	"context"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -27,6 +29,24 @@ func TestAllowedPeerUID(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, allowedPeerUID(tt.peer, tt.owner), "peer=%d owner=%d", tt.peer, tt.owner)
 	}
+}
+
+func TestDialPeer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.sock")
+	l, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	t.Cleanup(func() { l.Close() })
+
+	uid := uint32(os.Getuid())
+	conn, err := DialPeer(uid)(context.Background(), "unix", path)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+
+	_, err = DialPeer(uid+1)(context.Background(), "unix", path)
+	assert.ErrorIs(t, err, ErrUntrustedPeer, "a listener running as another user")
+
+	_, err = DialPeer(uid)(context.Background(), "unix", filepath.Join(t.TempDir(), "missing.sock"))
+	assert.NotErrorIs(t, err, ErrUntrustedPeer, "nobody listening is the caller's error to report")
 }
 
 func TestPeerCredListener_accepts_same_uid(t *testing.T) {

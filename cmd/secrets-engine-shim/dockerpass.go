@@ -3,17 +3,21 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"text/tabwriter"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore"
+	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 	"github.com/docker/secrets-engine/client"
+	apiconfig "github.com/docker/secrets-engine/client/config"
+	apiversion "github.com/docker/secrets-engine/client/version"
 	"github.com/docker/secrets-engine/plugin"
+	pluginapi "github.com/docker/secrets-engine/plugin/api"
 	passplugin "github.com/docker/secrets-engine/plugins/pass"
 	"github.com/docker/secrets-engine/plugins/pass/commands"
-	"github.com/docker/secrets-engine/x/api"
-	"github.com/docker/secrets-engine/x/secrets"
+	"github.com/docker/secrets-engine/secrets"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
@@ -43,7 +47,7 @@ func runDockerPass() {
 
 	logger := logrus.WithField("component", cmdDockerPass)
 
-	if os.Getenv(api.PluginLaunchedByEngineVar) != "" {
+	if os.Getenv(pluginapi.PluginLaunchedByEngineVar) != "" {
 		runPluginMode(logger)
 		return
 	}
@@ -58,20 +62,42 @@ func runDockerPass() {
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
+	// cmd.Println defaults to stderr; the official CLI prints to stdout.
+	root.SetOut(os.Stdout)
 	root.SetHelpCommand(&cobra.Command{Hidden: true})
+	// The SDK defaults to Docker Desktop's socket; ours is the daemon's abstract one.
+	socketPath := apiconfig.StandaloneSocketPath()
+	socket := []commands.ClientOption{commands.WithSocketPath(socketPath)}
+	run := mustCommand(commands.RunCommand(socket...))
+	// run is the one command that trusts what the daemon sends.
+	run.PreRunE = func(cmd *cobra.Command, _ []string) error {
+		return checkDaemonPeer(cmd.Context(), socketPath, uint32(os.Getuid()))
+	}
 	root.AddCommand(
-		mustCommand(commands.SetCommand()),
-		mustCommand(commands.GetCommand()),
+		mustCommand(commands.SetCommand(socket...)),
+		mustCommand(commands.GetCommand(socket...)),
 		commands.ListCommand(),
-		mustCommand(commands.RmCommand()),
-		mustCommand(commands.RunCommand()),
+		mustCommand(commands.RmCommand(socket...)),
+		run,
 		commands.VersionCommand(commands.VersionInfo{Version: version, Commit: commit}),
 		pluginsCommand(),
 	)
 	root.SetArgs(args)
 	if err := root.ExecuteContext(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// checkDaemonPeer fails only on a foreign listener: an unreachable daemon is the SDK's error to report.
+func checkDaemonPeer(ctx context.Context, socketPath string, uid uint32) error {
+	switch conn, err := daemon.DialPeer(uid)(ctx, "unix", socketPath); {
+	case errors.Is(err, daemon.ErrUntrustedPeer):
+		return err
+	case err == nil:
+		return conn.Close()
+	}
+	return nil
 }
 
 func mustCommand(cmd *cobra.Command, err error) *cobra.Command {
@@ -91,7 +117,7 @@ func runPluginMode(logger *logrus.Entry) {
 	}
 
 	stub, err := plugin.NewSecretsProvider(pp, plugin.Config{
-		Version: api.MustNewVersion(version),
+		Version: apiversion.MustNewVersion(version),
 		SecretsProviderConfig: &plugin.SecretsProviderConfig{
 			Pattern: secrets.MustParsePattern("**"),
 		},

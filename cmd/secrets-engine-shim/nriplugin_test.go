@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	seclient "github.com/docker/secrets-engine/client"
-	seapi "github.com/docker/secrets-engine/x/api"
-	"github.com/docker/secrets-engine/x/secrets"
+	seapi "github.com/docker/secrets-engine/client/config"
+	"github.com/docker/secrets-engine/secrets"
 )
 
 type fakeClient struct {
@@ -45,16 +45,16 @@ func TestStandaloneSocketPath(t *testing.T) {
 	assert.Equal(t, "@docker-secrets-engine/1000/daemon.sock", standaloneSocketPath(1000))
 }
 
-// Guards the NRI dial path against SDK socket-scheme drift: a mismatch would silently desync daemon and plugin.
+// The plugin computes the socket path itself; it must stay equal to the SDK's, which the daemon binds.
 func TestStandaloneSocketPathMatchesSDK(t *testing.T) {
-	assert.Equal(t, seapi.StandaloneSocketPath(), standaloneSocketPath(os.Getuid()))
+	assert.Equal(t, seapi.StandaloneSocketPath(), standaloneSocketPath(uint32(os.Getuid())))
 }
 
 func TestUIDFromConfigString(t *testing.T) {
 	tests := []struct {
 		name string
 		in   string
-		want int
+		want uint32
 	}{
 		{"valid", "uid: 1000\n", 1000},
 		{"no space", "uid:1000", 1000},
@@ -65,6 +65,7 @@ func TestUIDFromConfigString(t *testing.T) {
 		{"invalid number", "uid: abc\n", 0},
 		{"zero", "uid: 0\n", 0},
 		{"negative", "uid: -1\n", 0},
+		{"too large", "uid: 4294967296\n", 0},
 		{"no colon", "uid 1000\n", 0},
 		{"empty", "", 0},
 	}
@@ -82,13 +83,13 @@ func TestResolveUID(t *testing.T) {
 	t.Run("cfg takes precedence over file", func(t *testing.T) {
 		uid, err := resolveUID("uid: 1000", conf)
 		require.NoError(t, err)
-		assert.Equal(t, 1000, uid)
+		assert.Equal(t, uint32(1000), uid)
 	})
 
 	t.Run("falls back to file", func(t *testing.T) {
 		uid, err := resolveUID("", conf)
 		require.NoError(t, err)
-		assert.Equal(t, 4242, uid)
+		assert.Equal(t, uint32(4242), uid)
 	})
 
 	t.Run("missing file", func(t *testing.T) {

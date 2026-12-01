@@ -9,11 +9,11 @@ import (
 
 	"github.com/sirupsen/logrus"
 
-	healthv1connect "github.com/docker/secrets-engine/x/api/health/v1/healthv1connect"
-	pluginsv1connect "github.com/docker/secrets-engine/x/api/plugins/v1/pluginsv1connect"
-	resolver "github.com/docker/secrets-engine/x/api/resolver"
-	resolverv1connect "github.com/docker/secrets-engine/x/api/resolver/v1/resolverv1connect"
-	"github.com/docker/secrets-engine/x/ipc"
+	healthv1rpc "github.com/docker/secrets-engine/plugin/api/health/v1/healthv1rpc"
+	pluginsv1rpc "github.com/docker/secrets-engine/plugin/api/plugins/v1/pluginsv1rpc"
+	resolver "github.com/docker/secrets-engine/plugin/api/resolver"
+	resolverv1rpc "github.com/docker/secrets-engine/plugin/api/resolver/v1/resolverv1rpc"
+	"github.com/docker/secrets-engine/plugin/ipc"
 )
 
 type Server struct {
@@ -44,24 +44,24 @@ func NewServer(socketPath, engineName, version, commitHash, date string) *Server
 		_, _ = w.Write([]byte("ok"))
 	})
 
-	mux.Handle(healthv1connect.NewVersionServiceHandler(
+	mux.Handle(healthv1rpc.NewVersionServiceHandler(
 		&VersionService{Version: version, CommitHash: commitHash, Date: date},
 	))
 
-	mux.Handle(pluginsv1connect.NewRegisterServiceHandler(
+	mux.Handle(pluginsv1rpc.NewRegisterServiceHandler(
 		&RegistrationService{Registry: s.Registry, EngineName: engineName, Version: version},
 	))
 
-	mux.Handle(resolverv1connect.NewResolverServiceHandler(
+	mux.Handle(resolverv1rpc.NewResolverServiceHandler(
 		&DaemonResolver{Registry: s.Registry, Logger: logger},
 	))
 
 	// `docker pass run` authorizes before resolving; the engine must serve this.
-	mux.Handle(resolverv1connect.NewAuthorizerServiceHandler(
+	mux.Handle(resolverv1rpc.NewAuthorizerServiceHandler(
 		resolver.NewAuthorizerHandler(allowAllAuthorizer{logger: logger}),
 	))
 
-	mux.Handle(pluginsv1connect.NewPluginManagementServiceHandler(
+	mux.Handle(pluginsv1rpc.NewPluginManagementServiceHandler(
 		&ManagementService{Registry: s.Registry},
 	))
 

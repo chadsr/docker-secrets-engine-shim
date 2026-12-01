@@ -2,9 +2,11 @@ package credstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/docker/cli/cli/config"
 	"github.com/docker/cli/cli/config/configfile"
@@ -12,13 +14,19 @@ import (
 	"github.com/docker/docker-credential-helpers/credentials"
 	"github.com/sirupsen/logrus"
 
-	"github.com/docker/secrets-engine/plugins/credentialhelper"
 	pass "github.com/docker/secrets-engine/plugins/pass/store"
-	"github.com/docker/secrets-engine/store"
-	"github.com/docker/secrets-engine/x/secrets"
+	"github.com/docker/secrets-engine/secrets"
 )
 
 var logger = logrus.WithField("component", "credstore")
+
+const (
+	// entryPrefix keeps shim entries apart from the `docker login` credentials in the same store.
+	// It is a scheme because docker login stores its server as typed: "docker-pass:5000" could be a login.
+	entryPrefix = "docker-pass://"
+	// helperUsername is constant and must never contain a secret ID: helpers use it as a path segment.
+	helperUsername = "docker-pass-cli"
+)
 
 type credStore struct {
 	mu          sync.Mutex
@@ -27,13 +35,13 @@ type credStore struct {
 	loadErr error
 }
 
-var _ store.Store = &credStore{}
+var _ secrets.Store = &credStore{}
 
-func New(programFunc client.ProgramFunc) store.Store {
+func New(programFunc client.ProgramFunc) secrets.Store {
 	return &credStore{programFunc: programFunc}
 }
 
-func NewFromConfig() store.Store {
+func NewFromConfig() secrets.Store {
 	cfg, err := config.Load("")
 	if err != nil {
 		return &credStore{loadErr: fmt.Errorf("loading docker config: %w", err)}
@@ -48,8 +56,8 @@ func programFuncFromConfig(cfg *configfile.ConfigFile) client.ProgramFunc {
 	return client.NewShellProgramFunc("docker-credential-" + cfg.CredentialsStore)
 }
 
-func idToServerURL(id store.ID) string {
-	return id.String()
+func idToServerURL(id secrets.ID) string {
+	return entryPrefix + id.String()
 }
 
 // trimRegistryLabel strips the "Registry credentials for " prefix that secretservice adds to list keys.
@@ -57,11 +65,11 @@ func trimRegistryLabel(serverURL string) string {
 	return strings.TrimPrefix(serverURL, "Registry credentials for ")
 }
 
-// keyToID converts a credential-helper key to a secret ID; URL-style keys (legacy docker logins) are normalized via the official rewriter.
+// keyToID parses a shim entry key; `docker login` keys in the same store are not secrets.
 func keyToID(serverURL string) (secrets.ID, error) {
-	key := trimRegistryLabel(serverURL)
-	if strings.HasPrefix(key, "http://") || strings.HasPrefix(key, "https://") {
-		key = credentialhelper.DefaultKeyRewriter(key)
+	key, ok := strings.CutPrefix(trimRegistryLabel(serverURL), entryPrefix)
+	if !ok {
+		return nil, fmt.Errorf("not a %q entry", entryPrefix)
 	}
 	return secrets.ParseID(key)
 }
@@ -76,7 +84,7 @@ func (s *credStore) configured() error {
 	return nil
 }
 
-func (s *credStore) Save(_ context.Context, id store.ID, secret store.Secret) error {
+func (s *credStore) Save(_ context.Context, id secrets.ID, secret secrets.Secret) error {
 	if err := s.configured(); err != nil {
 		return err
 	}
@@ -87,61 +95,61 @@ func (s *credStore) Save(_ context.Context, id store.ID, secret store.Secret) er
 	if err != nil {
 		return fmt.Errorf("marshal secret: %w", err)
 	}
+	if len(val) == 0 {
+		return secrets.ErrEmptySecret
+	}
+	// The helper protocol is JSON, which would silently turn other bytes into U+FFFD.
+	if !utf8.Valid(val) {
+		return errors.New("secret value must be valid UTF-8: credential helpers cannot store raw bytes")
+	}
+	if len(secret.Metadata()) > 0 {
+		return errors.New("metadata is not supported: credential helpers cannot store it")
+	}
 
 	creds := &credentials.Credentials{
 		ServerURL: idToServerURL(id),
-		Username:  id.String(),
+		Username:  helperUsername,
 		Secret:    string(val),
 	}
 	return client.Store(s.programFunc, creds)
 }
 
-func (s *credStore) Upsert(ctx context.Context, id store.ID, secret store.Secret) error {
-	if err := s.configured(); err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	_ = client.Erase(s.programFunc, idToServerURL(id))
-
-	val, err := secret.Marshal()
-	if err != nil {
-		return fmt.Errorf("marshal secret: %w", err)
-	}
-
-	creds := &credentials.Credentials{
-		ServerURL: idToServerURL(id),
-		Username:  id.String(),
-		Secret:    string(val),
-	}
-	return client.Store(s.programFunc, creds)
+// Upsert is Save: helpers replace an existing entry in place.
+func (s *credStore) Upsert(ctx context.Context, id secrets.ID, secret secrets.Secret) error {
+	return s.Save(ctx, id, secret)
 }
 
-func (s *credStore) Get(_ context.Context, id store.ID) (store.Secret, error) {
+func (s *credStore) Get(_ context.Context, id secrets.ID) (secrets.Secret, error) {
 	if err := s.configured(); err != nil {
 		return nil, err
 	}
 	cred, err := client.Get(s.programFunc, idToServerURL(id))
 	if err != nil {
+		if credentials.IsErrCredentialsNotFound(err) {
+			return nil, secrets.ErrNotFound
+		}
 		return nil, fmt.Errorf("get secret: %w", err)
 	}
 
-	pv := pass.NewPassValue([]byte(cred.Secret))
-	if md := secretMetadata(cred); md != nil {
-		_ = pv.SetMetadata(md)
-	}
-	return pv, nil
+	// No metadata: Save rejects it, and a value read here must be storable again.
+	return pass.NewPassValue([]byte(cred.Secret)), nil
 }
 
-func (s *credStore) Delete(_ context.Context, id store.ID) error {
+func (s *credStore) Delete(_ context.Context, id secrets.ID) error {
 	if err := s.configured(); err != nil {
 		return err
 	}
-	return client.Erase(s.programFunc, idToServerURL(id))
+	if err := client.Erase(s.programFunc, idToServerURL(id)); err != nil {
+		// docker-credential-pass errors on a missing entry; upstream treats that as a no-op.
+		if _, getErr := client.Get(s.programFunc, idToServerURL(id)); credentials.IsErrCredentialsNotFound(getErr) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
-func (s *credStore) GetAllMetadata(_ context.Context) (map[store.ID]store.Secret, error) {
+func (s *credStore) GetAllMetadata(_ context.Context) (map[secrets.ID]secrets.Secret, error) {
 	if err := s.configured(); err != nil {
 		return nil, err
 	}
@@ -150,21 +158,20 @@ func (s *credStore) GetAllMetadata(_ context.Context) (map[store.ID]store.Secret
 		return nil, fmt.Errorf("list secrets: %w", err)
 	}
 
-	result := make(map[store.ID]store.Secret, len(list))
-	for serverURL, username := range list {
+	result := make(map[secrets.ID]secrets.Secret, len(list))
+	for serverURL := range list {
 		id, err := keyToID(serverURL)
 		if err != nil {
-			logger.WithError(err).WithField("key", serverURL).Debug("skipping credential entry: unparseable key")
+			// No key in the message: the ones skipped here are the user's docker login hosts.
+			logger.WithError(err).Debug("skipping credential entry")
 			continue
 		}
-		pv := pass.NewPassValue(nil)
-		_ = pv.SetMetadata(map[string]string{"ServerURL": serverURL, "Username": username})
-		result[id] = pv
+		result[id] = pass.NewPassValue(nil)
 	}
 	return result, nil
 }
 
-func (s *credStore) Filter(_ context.Context, pattern store.Pattern) (map[store.ID]store.Secret, error) {
+func (s *credStore) Filter(_ context.Context, pattern secrets.Pattern) (map[secrets.ID]secrets.Secret, error) {
 	if err := s.configured(); err != nil {
 		return nil, err
 	}
@@ -173,11 +180,11 @@ func (s *credStore) Filter(_ context.Context, pattern store.Pattern) (map[store.
 		return nil, fmt.Errorf("list secrets: %w", err)
 	}
 
-	result := make(map[store.ID]store.Secret)
+	result := make(map[secrets.ID]secrets.Secret)
 	for serverURL := range list {
 		id, err := keyToID(serverURL)
 		if err != nil {
-			logger.WithError(err).WithField("key", serverURL).Debug("skipping credential entry: unparseable key")
+			logger.WithError(err).Debug("skipping credential entry")
 			continue
 		}
 		if !pattern.Match(id) {
@@ -185,22 +192,10 @@ func (s *credStore) Filter(_ context.Context, pattern store.Pattern) (map[store.
 		}
 		cred, err := client.Get(s.programFunc, trimRegistryLabel(serverURL))
 		if err != nil {
-			logger.WithError(err).WithField("key", serverURL).Debug("skipping credential entry: get failed")
+			logger.WithError(err).WithField("key", serverURL).Warn("skipping credential entry: get failed")
 			continue
 		}
-		pv := pass.NewPassValue([]byte(cred.Secret))
-		if md := secretMetadata(cred); md != nil {
-			_ = pv.SetMetadata(md)
-		}
-		result[id] = pv
+		result[id] = pass.NewPassValue([]byte(cred.Secret))
 	}
 	return result, nil
-}
-
-func secretMetadata(cred *credentials.Credentials) map[string]string {
-	md := map[string]string{
-		"ServerURL": cred.ServerURL,
-		"Username":  cred.Username,
-	}
-	return md
 }

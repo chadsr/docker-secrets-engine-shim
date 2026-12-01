@@ -4,37 +4,28 @@
 [![codecov](https://codecov.io/gh/chadsr/docker-secrets-engine-shim/graph/badge.svg?token=5YTGXDVVJD)](https://codecov.io/gh/chadsr/docker-secrets-engine-shim)
 [![Dependabot](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/dependabot/dependabot-updates/badge.svg)](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/dependabot/dependabot-updates)
 
-Docker's [secrets engine](https://github.com/docker/secrets-engine) resolves `se://` references to real values when a container starts, keeping secret literals out of Compose files, `.env` files, and shell history.
+An open-source stand-in for Docker's [secrets engine](https://github.com/docker/secrets-engine) on Docker Engine,
+built on the official SDK.
+Secrets are referenced as `se://NAME`, which keeps secret literals out of Compose files, `.env` files and shell history.
 
-Docker only releases `secrets-engine` as a proprietary, prebuilt binary, so this shim was created as an un-official open-source alternative which shims to the official [docker-credential-helpers](https://github.com/docker/docker-credential-helpers); providing the same base `secrets-engine` features via those instead.
+## Prerequisites
 
-## What you get
-
-- A per-user **daemon** that resolves `se://` secret references
-- **`docker pass`**, a Docker CLI plugin that manages secrets (`set`, `get`, `ls`, `rm`, `run`)
-- A **dockerd plugin** that injects resolved secrets into containers at creation
-
-## Requirements
-
-- Go 1.25+
-- Docker Engine 29.2+
-- A credential helper from [docker-credential-helpers](https://github.com/docker/docker-credential-helpers) and a backend: `pass` (works headless) or `secretservice` (e.g. gnome-keyring)
+- Linux with Docker Engine 29.2+
+- A credential helper from [docker-credential-helpers](https://github.com/docker/docker-credential-helpers),
+  set as `credsStore` in `~/.docker/config.json` as for `docker login`: `pass` (works headless) or `secretservice`
 
 ## Install
 
-### Arch Linux
-
-[docker-secrets-engine-shim](https://aur.archlinux.org/packages/docker-secrets-engine-shim) is available on the AUR:
+From the [AUR](https://aur.archlinux.org/packages/docker-secrets-engine-shim):
 
 ```bash
 yay -S docker-secrets-engine-shim
 ```
 
-### Build from source
+Or from source (Go, version in `go.mod`):
 
 ```bash
-make all    # dist/docker-secrets-engine-shim
-
+make all
 sudo install -Dm755 dist/docker-secrets-engine-shim /usr/bin/docker-secrets-engine-shim
 sudo ln -sf docker-secrets-engine-shim /usr/bin/docker-pass
 mkdir -p ~/.docker/cli-plugins
@@ -45,39 +36,69 @@ sudo install -d /usr/lib/docker/nri-plugins
 sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/lib/docker/nri-plugins/10-secrets-engine
 ```
 
-## Enable se:// resolution in containers
+### Enable se:// resolution in containers
 
 ```bash
 sudo install -d /etc/docker/nri/conf.d
-echo "uid: $(id -u)" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf
+echo "uid: $(id -u)" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf   # secrets come from this user's store
 echo '{"nri-opts":{"enable":true,"plugin-path":"/usr/lib/docker/nri-plugins"}}' | sudo tee /etc/docker/daemon.json   # merge if one exists
 sudo systemctl restart docker
 ```
 
 ## Usage
 
+Start the daemon in the foreground, or as a user service with the unit from `packaging/systemd/user/`:
+
 ```bash
 docker-secrets-engine-shim
-# or, with the unit from packaging/systemd/user/:
-cp packaging/systemd/user/docker-secrets-engine-shim.service ~/.config/systemd/user/
-systemctl --user enable --now docker-secrets-engine-shim.service
 ```
 
 ```bash
-docker pass set mytoken=s3cr3t
+printf '%s' 's3cr3t' | docker pass set mytoken
 docker run --rm -e TOKEN=se://mytoken alpine sh -c 'echo $TOKEN'   # s3cr3t
-TOKEN=se://mytoken docker pass run -- env | grep TOKEN             # resolve without dockerd
-docker mcp secret set apikey=sk-...                                # mcp-gateway interop
+TOKEN=se://mytoken docker pass run -- env | grep TOKEN             # without dockerd
 ```
 
-Set `SECRETS_ENGINE_SHIM_LOG_LEVEL` (e.g. `debug`) to change the daemon's log verbosity.
+`set id=value` also works, but leaves the value in shell history and the process list.
+
+```text
+docker pass set id[=value]        set a secret; without =value it reads stdin, or prompts
+docker pass get NAME              show a secret, masked unless --reveal
+docker pass ls                    list secrets
+docker pass rm NAME...            remove secrets
+docker pass run -- CMD [ARGS...]  run CMD with the se:// references in its environment resolved
+docker pass version               show version information
+```
+
+## How it works
+
+One binary, three entry points, chosen by its file name:
+
+| Entry point | Role |
+|---|---|
+| `docker-secrets-engine-shim` | Daemon, run as a user service |
+| `docker-pass` | Docker CLI plugin |
+| `10-secrets-engine` | dockerd NRI plugin |
 
 ## Security
 
-The daemon only accepts connections from your own user and root. Secrets share the credential helper store with `docker login` registry credentials: only use `se://` references you control. When a secret cannot be resolved, container creation fails, matching the official engine.
+Secrets live in your credential helper store under `docker-pass://` keys,
+apart from the `docker login` credentials there.
+
+> [!IMPORTANT]
+> Access is per user, not per container: any process running as you or root can resolve any of your secrets.
 
 ## Differences from the official engine
 
-- Stores secrets via credential helpers instead of the engine's own keychain integration
+- Stores secrets via credential helpers, so their limits apply as for `docker login`:
+  values up to about 64 KiB of valid UTF-8; `pass` also trims trailing newlines
 - Single user per host (the official Docker CE support has the same limitation)
-- No `docker-auth` or 1Password plugin - only support for [docker-credential-helpers](https://github.com/docker/docker-credential-helpers)
+- No `docker-auth` or 1Password plugin
+- No secret metadata: `docker pass set --metadata` fails
+
+## Development
+
+```bash
+make test              # unit tests
+make test-integration  # real pass and secretservice backends; needs pass, gpg, gnome-keyring, dbus and libsecret headers
+```

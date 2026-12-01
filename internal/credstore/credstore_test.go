@@ -1,62 +1,93 @@
 package credstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/docker/cli/cli/config/configfile"
 	"github.com/docker/docker-credential-helpers/client"
+	"github.com/docker/docker-credential-helpers/credentials"
 
 	pass "github.com/docker/secrets-engine/plugins/pass/store"
-	"github.com/docker/secrets-engine/store"
-	"github.com/docker/secrets-engine/x/secrets"
+	"github.com/docker/secrets-engine/secrets"
+
+	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
 )
 
-var fakeHelperPath string
+// testHelperEnv names the helper this test binary acts as when re-exec'd: "fake" or a key in realHelpers.
+const testHelperEnv = "CREDSTORE_TEST_HELPER"
 
+var (
+	testBin     string
+	realHelpers = map[string]credentials.Helper{}
+)
+
+// TestMain doubles as the helper process, so tests need no `go build`.
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "credstore-fakehelper")
-	if err != nil {
+	var err error
+	if testBin, err = os.Executable(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	bin := filepath.Join(dir, "docker-credential-fake")
-	out, err := exec.Command("go", "build", "-o", bin, "./testdata/fakehelper").CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "building fake helper: %v\n%s", err, out)
-		os.Exit(1)
+	switch name := os.Getenv(testHelperEnv); {
+	case name == "fake":
+		os.Exit(fakehelper.Run())
+	case realHelpers[name] != nil:
+		credentials.Serve(realHelpers[name])
+		os.Exit(0)
 	}
-	fakeHelperPath = bin
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
+	os.Exit(m.Run())
 }
 
-// newTestStore backs a store with the fake helper via absolute path; not parallel-safe (FAKE_HELPER_STATE is shared).
-func newTestStore(t *testing.T) store.Store {
+// newTestStore is an empty storeWithState; neither is parallel-safe.
+func newTestStore(t *testing.T) secrets.Store {
 	t.Helper()
-	stateFile := filepath.Join(t.TempDir(), "state.json")
-	require.NoError(t, os.WriteFile(stateFile, []byte("{}"), 0o600))
-	t.Setenv("FAKE_HELPER_STATE", stateFile)
-	return New(client.NewShellProgramFunc(fakeHelperPath))
+	return storeWithState(t, nil)
 }
 
-func mustID(t *testing.T, s string) store.ID {
+// storeWithState seeds the fake helper with entries keyed by server URL; FAKE_HELPER_STATE is process-wide.
+func storeWithState(t *testing.T, entries map[string]map[string]string) secrets.Store {
+	t.Helper()
+	if entries == nil {
+		entries = map[string]map[string]string{}
+	}
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	seed, err := json.Marshal(entries)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(stateFile, seed, 0o600))
+	t.Setenv("FAKE_HELPER_STATE", stateFile)
+	return New(client.NewShellProgramFuncWithEnv(testBin, &map[string]string{
+		testHelperEnv: "fake", "GORACE": fakehelper.FastExit,
+	}))
+}
+
+// fakeState returns what the fake helper has stored, keyed by server URL.
+func fakeState(t *testing.T) map[string]struct{ Username, Secret string } {
+	t.Helper()
+	data, err := os.ReadFile(os.Getenv("FAKE_HELPER_STATE"))
+	require.NoError(t, err)
+	entries := map[string]struct{ Username, Secret string }{}
+	require.NoError(t, json.Unmarshal(data, &entries))
+	return entries
+}
+
+func mustID(t *testing.T, s string) secrets.ID {
 	t.Helper()
 	id, err := secrets.ParseID(s)
 	require.NoError(t, err)
 	return id
 }
 
-func mustValue(t *testing.T, s store.Secret) string {
+func mustValue(t *testing.T, s secrets.Secret) string {
 	t.Helper()
 	val, err := s.Marshal()
 	require.NoError(t, err)
@@ -84,7 +115,12 @@ func TestSaveAndGet(t *testing.T) {
 	got, err := s.Get(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "s3cr3t", mustValue(t, got))
-	assert.Equal(t, "db/pass", got.Metadata()["ServerURL"])
+	// The ID must never reach the username: docker-credential-pass turns it into a nested path.
+	assert.Equal(t,
+		map[string]struct{ Username, Secret string }{"docker-pass://db/pass": {"docker-pass-cli", "s3cr3t"}},
+		fakeState(t))
+	// A value read from the store must round-trip.
+	assert.NoError(t, s.Upsert(ctx, id, got))
 }
 
 func TestUpsertOverwrites(t *testing.T) {
@@ -100,6 +136,52 @@ func TestUpsertOverwrites(t *testing.T) {
 	assert.Equal(t, "new", mustValue(t, got))
 }
 
+func TestSaveRejectsEmptySecret(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	id := mustID(t, "db/pass")
+
+	require.NoError(t, s.Save(ctx, id, pass.NewPassValue([]byte("kept"))))
+	assert.ErrorIs(t, s.Save(ctx, id, pass.NewPassValue(nil)), secrets.ErrEmptySecret)
+	assert.ErrorIs(t, s.Upsert(ctx, id, pass.NewPassValue(nil)), secrets.ErrEmptySecret)
+
+	got, err := s.Get(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "kept", mustValue(t, got), "a rejected write must keep the existing secret")
+}
+
+func TestSaveRejectsMetadata(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	secret := pass.NewPassValue([]byte("v"))
+	require.NoError(t, secret.SetMetadata(map[string]string{"k": "v"}))
+
+	// Credential helpers have nowhere to put metadata; dropping it would silently lose data.
+	assert.ErrorContains(t, s.Save(ctx, mustID(t, "db/pass"), secret), "metadata is not supported")
+	assert.ErrorContains(t, s.Upsert(ctx, mustID(t, "db/pass"), secret), "metadata is not supported")
+	assert.Empty(t, fakeState(t))
+}
+
+func TestSaveRejectsInvalidUTF8(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	value := pass.NewPassValue([]byte("a\xffb"))
+
+	// The helper protocol is JSON, which would silently turn the value into U+FFFD.
+	assert.ErrorContains(t, s.Save(ctx, mustID(t, "db/pass"), value), "valid UTF-8")
+	assert.ErrorContains(t, s.Upsert(ctx, mustID(t, "db/pass"), value), "valid UTF-8")
+	assert.Empty(t, fakeState(t))
+}
+
+func TestGetMissingIsNotFound(t *testing.T) {
+	s := newTestStore(t)
+
+	_, err := s.Get(context.Background(), mustID(t, "nope"))
+	// `docker pass get` prints the error text, so it must match upstream verbatim.
+	assert.Equal(t, "secret not found", err.Error())
+	assert.ErrorIs(t, err, secrets.ErrNotFound)
+}
+
 func TestDelete(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)
@@ -109,7 +191,45 @@ func TestDelete(t *testing.T) {
 	require.NoError(t, s.Delete(ctx, id))
 
 	_, err := s.Get(ctx, id)
-	assert.Error(t, err)
+	assert.ErrorIs(t, err, secrets.ErrNotFound)
+}
+
+func TestDeleteMissingIsNoOp(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("FAKE_HELPER_ERASE_MISSING", "1") // docker-credential-pass errors on a missing entry
+	s := newTestStore(t)
+
+	assert.NoError(t, s.Delete(ctx, mustID(t, "nope")))
+}
+
+func TestDeleteReturnsHelperError(t *testing.T) {
+	s := New(client.NewShellProgramFunc("/nonexistent"))
+
+	// Anything but "missing" must surface: deleting must never look like it worked.
+	assert.ErrorContains(t, s.Delete(context.Background(), mustID(t, "nope")), "error erasing credentials")
+}
+
+func TestFilterWarnsOnGetFailure(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("FAKE_HELPER_GET_FAIL", "docker-pass://db/a")
+	s := newTestStore(t)
+	var logs bytes.Buffer
+	logger.Logger.SetOutput(&logs)
+	logger.Logger.SetLevel(logrus.WarnLevel)
+	t.Cleanup(func() {
+		logger.Logger.SetOutput(os.Stderr)
+		logger.Logger.SetLevel(logrus.InfoLevel)
+	})
+
+	for _, id := range []string{"db/a", "db/b"} {
+		require.NoError(t, s.Save(ctx, mustID(t, id), pass.NewPassValue([]byte("v"))))
+	}
+
+	result, err := s.Filter(ctx, secrets.MustParsePattern("db/*"))
+	require.NoError(t, err)
+	assert.Len(t, result, 1)
+	assert.Contains(t, logs.String(), "level=warning")
+	assert.Contains(t, logs.String(), "get failed")
 }
 
 func TestFilter(t *testing.T) {
@@ -146,11 +266,11 @@ func TestGetAllMetadata(t *testing.T) {
 
 	result, err := s.GetAllMetadata(ctx)
 	require.NoError(t, err)
-	require.Len(t, result, 3)
-
-	for id, secret := range result {
-		assert.Equal(t, id.String(), secret.Metadata()["ServerURL"])
+	ids := []string{}
+	for id := range result {
+		ids = append(ids, id.String())
 	}
+	assert.ElementsMatch(t, []string{"db/a", "db/b", "other/x"}, ids)
 }
 
 func TestSecretserviceKeyPrefix(t *testing.T) {
@@ -171,26 +291,52 @@ func TestSecretserviceKeyPrefix(t *testing.T) {
 	assert.Len(t, filtered, 2)
 }
 
-func TestLegacyDockerLoginKeysAreNormalized(t *testing.T) {
-	ctx := context.Background()
-	stateFile := filepath.Join(t.TempDir(), "state.json")
-	seed, err := json.Marshal(map[string]map[string]string{
-		"https://index.docker.io/v1/": {"Username": "bob", "Secret": "legacy-secret"},
-	})
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(stateFile, seed, 0o600))
-	t.Setenv("FAKE_HELPER_STATE", stateFile)
-	s := New(client.NewShellProgramFunc(fakeHelperPath))
+const hubLoginKey = "https://index.docker.io/v1/"
 
+func TestDockerLoginKeysAreIgnored(t *testing.T) {
+	ctx := context.Background()
+	s := storeWithState(t, map[string]map[string]string{
+		hubLoginKey:            {"Username": "bob", "Secret": "login-secret"},
+		"registry.example.com": {"Username": "alice", "Secret": "other-secret"},
+		// A login for a host literally named docker-pass.
+		"docker-pass:5000": {"Username": "carol", "Secret": "login-secret"},
+	})
+
+	// Registry logins are not secrets: listing or revealing them would leak credentials.
 	filtered, err := s.Filter(ctx, secrets.MustParsePattern("**"))
 	require.NoError(t, err)
-	id := mustID(t, "index.docker.io/v1")
-	require.Contains(t, filtered, id)
-	assert.Equal(t, "legacy-secret", mustValue(t, filtered[id]))
-
+	assert.Empty(t, filtered)
 	meta, err := s.GetAllMetadata(ctx)
 	require.NoError(t, err)
-	assert.Contains(t, meta, id)
+	assert.Empty(t, meta)
+
+	_, err = s.Get(ctx, mustID(t, "index.docker.io/v1"))
+	assert.ErrorIs(t, err, secrets.ErrNotFound)
+	_, err = s.Get(ctx, mustID(t, "5000"))
+	assert.ErrorIs(t, err, secrets.ErrNotFound)
+
+	assert.NoError(t, s.Delete(ctx, mustID(t, "5000")))
+	assert.Contains(t, fakeState(t), "docker-pass:5000")
+}
+
+func TestSetLeavesDockerLoginEntryAlone(t *testing.T) {
+	ctx := context.Background()
+	s := storeWithState(t, map[string]map[string]string{hubLoginKey: {"Username": "bob", "Secret": "login-secret"}})
+	id := mustID(t, "index.docker.io/v1")
+
+	require.NoError(t, s.Save(ctx, id, pass.NewPassValue([]byte("token"))))
+	got, err := s.Get(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, "token", mustValue(t, got))
+
+	// `docker push` must keep using the login, not the secret.
+	assert.Equal(t, "bob", fakeState(t)[hubLoginKey].Username)
+	assert.Equal(t, "login-secret", fakeState(t)[hubLoginKey].Secret)
+
+	require.NoError(t, s.Delete(ctx, id))
+	_, err = s.Get(ctx, id)
+	assert.ErrorIs(t, err, secrets.ErrNotFound)
+	assert.Contains(t, fakeState(t), hubLoginKey)
 }
 
 func TestColonIDsRoundTripUnchanged(t *testing.T) {

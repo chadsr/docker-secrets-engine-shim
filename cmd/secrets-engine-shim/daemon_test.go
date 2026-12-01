@@ -15,7 +15,7 @@ import (
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 )
 
-// isolateCache points the socket dir at a temp dir so tests can assert nothing is created.
+// isolateCache points XDG_CACHE_HOME at a temp dir, so tests can assert the socket dir is never created.
 func isolateCache(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -23,7 +23,7 @@ func isolateCache(t *testing.T) string {
 	return filepath.Join(dir, "docker-secrets-engine")
 }
 
-// Regression: --help used to fall through into daemon startup, unlinking the live daemon's socket.
+// --help must not start the daemon, which would unlink the live daemon's socket.
 func TestDaemonCommandHelp(t *testing.T) {
 	socketDir := isolateCache(t)
 
