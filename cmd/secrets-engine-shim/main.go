@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -17,6 +18,7 @@ var (
 
 const (
 	engineName    = "secrets-engine-shim"
+	cmdDaemon     = "docker-secrets-engine-shim"
 	cmdDockerPass = "docker-pass"
 	cmdPass       = "pass"
 	cmdNRIPlugin  = "10-secrets-engine"
@@ -28,12 +30,23 @@ func main() {
 		logrus.SetLevel(lvl)
 	}
 
-	switch filepath.Base(os.Args[0]) {
-	case cmdDockerPass, cmdPass:
-		runDockerPass()
-	case cmdNRIPlugin:
-		runNRIPlugin()
-	default:
-		runDaemon()
+	name := filepath.Base(os.Args[0])
+	if run := dispatch(name); run != nil {
+		run()
+		return
 	}
+	fmt.Fprintf(os.Stderr, "unknown runtime: %s\n", name)
+	os.Exit(1)
+}
+
+func dispatch(name string) func() {
+	switch name {
+	case cmdDockerPass, cmdPass:
+		return runDockerPass
+	case cmdNRIPlugin:
+		return runNRIPlugin
+	case cmdDaemon:
+		return runDaemon
+	}
+	return nil
 }

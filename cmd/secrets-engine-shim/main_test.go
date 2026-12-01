@@ -3,11 +3,13 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
@@ -38,6 +40,17 @@ func TestMain(m *testing.M) {
 		return
 	}
 	os.Exit(m.Run())
+}
+
+// Checked without running: a misnamed copy must not start a daemon.
+func TestDispatch(t *testing.T) {
+	for name, want := range map[string]func(){
+		"docker-pass": runDockerPass, "pass": runDockerPass,
+		"10-secrets-engine": runNRIPlugin, "docker-secrets-engine-shim": runDaemon,
+	} {
+		assert.Equal(t, reflect.ValueOf(want).Pointer(), reflect.ValueOf(dispatch(name)).Pointer(), name)
+	}
+	assert.Nil(t, dispatch("bogus-name"))
 }
 
 // startTestPlugin launches the plugin against a throwaway daemon and waits for its registration.
