@@ -48,13 +48,13 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// newTestStore backs a store with the fake helper via absolute path; not parallel-safe (FAKE_HELPER_STATE is shared).
+// newTestStore is an empty storeWithState; neither is parallel-safe.
 func newTestStore(t *testing.T) secrets.Store {
 	t.Helper()
 	return storeWithState(t, nil)
 }
 
-// storeWithState backs a store with the fake helper, pre-seeded with entries keyed by server URL.
+// storeWithState seeds the fake helper with entries keyed by server URL; FAKE_HELPER_STATE is process-wide.
 func storeWithState(t *testing.T, entries map[string]map[string]string) secrets.Store {
 	t.Helper()
 	if entries == nil {

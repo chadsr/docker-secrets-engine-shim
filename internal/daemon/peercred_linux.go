@@ -21,8 +21,8 @@ type peerCredListener struct {
 	logf  func(format string, args ...any)
 }
 
-// NewPeerCredListener rejects connections from other uids; abstract sockets carry no permissions,
-// so this is their only access control.
+// NewPeerCredListener rejects connections from other uids.
+// Abstract sockets carry no permissions, so this is their only access control.
 func NewPeerCredListener(l net.Listener) net.Listener {
 	return &peerCredListener{
 		Listener: l,

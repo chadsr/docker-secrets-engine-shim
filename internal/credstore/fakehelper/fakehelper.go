@@ -1,5 +1,5 @@
-// Package fakehelper is a test double for the docker-credential-helpers binary protocol,
-// backed by a JSON state file. The action is argv[1]; the payload arrives on stdin.
+// Package fakehelper is a test double for the docker-credential-helpers binary protocol, backed by a JSON state file.
+// The action is argv[1]; the payload arrives on stdin.
 //
 // Environment:
 //
@@ -16,12 +16,19 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"testing"
 )
 
 const notFoundMessage = "credentials not found in native keychain"
 
 // FastExit is the GORACE value that stops re-exec'd test binaries sleeping a second at exit.
 const FastExit = "atexit_sleep_ms=0"
+
+// RuntimeEnv is what a re-exec'd test binary needs: FastExit, and a directory for go test -cover,
+// whose exit hook otherwise warns on stderr.
+func RuntimeEnv(t testing.TB) []string {
+	return []string{"GORACE=" + FastExit, "GOCOVERDIR=" + t.TempDir()}
+}
 
 type entry struct {
 	Username string `json:"Username"`

@@ -31,7 +31,7 @@ func (s *RegistrationService) RegisterPlugin(
 		return nil, rpc.NewError(rpc.CodeInvalidArgument, fmt.Errorf("invalid plugin name %q: %w", name, err))
 	}
 
-	// The official client drops plugins whose version does not parse, so reject bad versions at the door.
+	// The official client drops plugins whose version does not parse.
 	version := req.GetVersion()
 	if _, err := apiversion.NewVersion(version); err != nil {
 		return nil, rpc.NewError(rpc.CodeInvalidArgument, fmt.Errorf("invalid plugin version %q: %w", version, err))
@@ -47,7 +47,7 @@ func (s *RegistrationService) RegisterPlugin(
 		return nil, rpc.NewError(rpc.CodeInvalidArgument, fmt.Errorf("invalid pattern %q: %w", sp.GetPattern(), err))
 	}
 
-	// Bind the registration to the plugin connection it arrived on.
+	// Bind the registration to the connection it arrived on, so a plugin can only register itself.
 	client, err := pluginClientFromContext(ctx)
 	if err != nil {
 		return nil, rpc.NewError(rpc.CodeFailedPrecondition, err)

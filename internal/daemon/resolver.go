@@ -47,7 +47,7 @@ func (d *DaemonResolver) getSecrets(
 		return nil, rpc.NewError(rpc.CodeUnavailable, fmt.Errorf("plugin %q has no connection", entry.Name))
 	}
 
-	// Bound the plugin call so a stuck plugin can't hang resolution
+	// Bound the plugin call so a stuck plugin can't hang resolution.
 	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout())
 	defer cancel()
 

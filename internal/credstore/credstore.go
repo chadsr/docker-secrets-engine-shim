@@ -23,8 +23,7 @@ const (
 	// entryPrefix keeps shim entries apart from the `docker login` credentials in the same store.
 	// It is a scheme because docker login stores its server as typed: "docker-pass:5000" could be a login.
 	entryPrefix = "docker-pass://"
-	// helperUsername is stored with every shim entry. Helpers use it as a path segment,
-	// so it must never contain a secret ID.
+	// helperUsername is constant and must never contain a secret ID: helpers use it as a path segment.
 	helperUsername = "docker-pass-cli"
 )
 

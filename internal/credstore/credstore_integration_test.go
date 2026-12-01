@@ -59,9 +59,10 @@ func newBackend(t *testing.T, name string) *backend {
 	}
 
 	home := t.TempDir()
-	b := &backend{t: t, name: name, env: []string{
-		"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GORACE=" + fakehelper.FastExit,
-	}}
+	b := &backend{
+		t: t, name: name,
+		env: append(fakehelper.RuntimeEnv(t), "HOME="+home, "PATH="+os.Getenv("PATH")),
+	}
 	// CREDSTORE_HELPER_<NAME>=/path swaps in an installed helper binary.
 	b.helper = testBin
 	guard := testHelperEnv + "=" + name

@@ -28,7 +28,7 @@ func runDaemon() {
 	}
 }
 
-// newDaemonCommand handles --help/--version and rejects bad flags before any socket is touched.
+// Parsing runs before daemonMain, so --help and bad flags never touch a socket.
 func newDaemonCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:               "docker-secrets-engine-shim",
@@ -51,7 +51,7 @@ func daemonMain() {
 	srv := daemon.NewServer(abstractSock, engineName, version, commit, date)
 	logger := srv.Logger
 
-	// The abstract socket is exclusive: bind it first so a second instance fails before touching anything.
+	// The abstract socket is exclusive: bind it first, so a second instance fails before the filesystem one.
 	abstractListener, err := daemon.ListenUnix(abstractSock)
 	if err != nil {
 		logger.WithError(err).Fatal("could not bind abstract socket; is another instance already running?")

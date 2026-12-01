@@ -31,11 +31,10 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 	fakeState := filepath.Join(home, "fake.json")
 	require.NoError(t, os.WriteFile(fakeState, []byte("{}"), 0o600))
 	// Keep the CLI off the real Docker config and helpers.
-	env := []string{
-		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"HOME=" + home, "DOCKER_CONFIG=" + dockerConfig, "FAKE_HELPER_STATE=" + fakeState,
-		"GORACE=" + fakehelper.FastExit,
-	}
+	env := append(fakehelper.RuntimeEnv(t),
+		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"HOME="+home, "DOCKER_CONFIG="+dockerConfig, "FAKE_HELPER_STATE="+fakeState,
+	)
 
 	type step struct {
 		name   string

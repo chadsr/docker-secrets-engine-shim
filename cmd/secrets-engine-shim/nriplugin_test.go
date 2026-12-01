@@ -45,7 +45,7 @@ func TestStandaloneSocketPath(t *testing.T) {
 	assert.Equal(t, "@docker-secrets-engine/1000/daemon.sock", standaloneSocketPath(1000))
 }
 
-// Guards the NRI dial path against SDK socket-scheme drift: a mismatch would silently desync daemon and plugin.
+// The plugin computes the socket path itself; it must stay equal to the SDK's, which the daemon binds.
 func TestStandaloneSocketPathMatchesSDK(t *testing.T) {
 	assert.Equal(t, seapi.StandaloneSocketPath(), standaloneSocketPath(os.Getuid()))
 }
