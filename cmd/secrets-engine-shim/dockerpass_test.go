@@ -31,7 +31,7 @@ func TestCheckDaemonPeer(t *testing.T) {
 	assert.NoError(t, checkDaemonPeer(context.Background(), missing, uid), "nobody listening is for the SDK to report")
 }
 
-// TestDockerPassStoreCommandsMatchOfficial pins store-only CLI output to the official engine's.
+// TestDockerPassStoreCommandsMatchOfficial pins the output of the store-only commands.
 // Daemon-dependent commands are left out: they would reach the real daemon.
 func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 	// Both the CLI and the fake helper are this test binary, re-exec'd.
@@ -63,7 +63,7 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 		outHas string // substring of stdout, for output that embeds build info
 		err    string // exact stderr
 	}
-	// Steps share one store and run in order. Expected values are the official binary's output.
+	// Steps share one store and run in order.
 	steps := []step{
 		{name: "set", args: []string{"set", "a=b"}, rc: 0},
 		{name: "get", args: []string{"get", "a"}, rc: 0, out: "ID: a\nValue: **********\n"},
@@ -105,6 +105,20 @@ func TestDockerPassStoreCommandsMatchOfficial(t *testing.T) {
 		{
 			name: "set with JSON metadata", args: []string{"set", "p6"}, stdin: `{"secret":"v","metadata":{"k":"v"}}`, rc: 1,
 			err: "metadata is not supported: credential helpers cannot store it\n",
+		},
+		// An unknown command prints the help; a flag error exits 125 with usage.
+		{
+			name: "unknown command", args: []string{"bogus"}, rc: 0,
+			outHas: "Usage:\n  docker pass [flags]\n  docker pass [command]",
+		},
+		{
+			name: "flag error", args: []string{"set", "-lead=x"}, rc: 125,
+			err: "unknown shorthand flag: 'l' in -lead=x\n\nUsage:  docker pass set id[=value]\n\n" +
+				"Run 'docker pass set --help' for more information\n",
+		},
+		{
+			name: "flag error on root", args: []string{"--bogus"}, rc: 125,
+			err: "unknown flag: --bogus\n\nUsage:  docker pass\n\nRun 'docker pass --help' for more information\n",
 		},
 	}
 
