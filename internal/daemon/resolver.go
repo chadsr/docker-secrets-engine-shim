@@ -15,14 +15,11 @@ import (
 	"github.com/docker/secrets-engine/secrets"
 )
 
-// defaultRequestTimeout bounds a call into a plugin when RequestTimeout is zero: a credential helper may prompt.
-const defaultRequestTimeout = 30 * time.Second
-
 // DaemonResolver resolves requests through the registered plugins.
 type DaemonResolver struct {
 	Registry *Registry
 	Logger   *logrus.Entry
-	// RequestTimeout bounds each call into a plugin; zero means defaultRequestTimeout.
+	// RequestTimeout bounds each call into a plugin; zero leaves only the caller's deadline.
 	RequestTimeout time.Duration
 }
 
@@ -49,8 +46,7 @@ func (d *DaemonResolver) getSecrets(
 		return nil, rpc.NewError(rpc.CodeNotFound, fmt.Errorf("no plugin registered for pattern %q", patternStr))
 	}
 
-	// Bound the call so a stuck credential helper cannot hang resolution.
-	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout())
+	ctx, cancel := d.withTimeout(ctx)
 	defer cancel()
 
 	resp, err := entry.Handler.GetSecrets(ctx, req)
@@ -79,11 +75,12 @@ func (d *DaemonResolver) logResolve(pattern string, err error) {
 	entry.Info("resolve")
 }
 
-func (d *DaemonResolver) requestTimeout() time.Duration {
+// withTimeout applies RequestTimeout when set; a helper may prompt, so zero leaves the caller's deadline.
+func (d *DaemonResolver) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	if d.RequestTimeout > 0 {
-		return d.RequestTimeout
+		return context.WithTimeout(ctx, d.RequestTimeout)
 	}
-	return defaultRequestTimeout
+	return context.WithCancel(ctx)
 }
 
 // allowAllAuthorizer allows everything: the shim has no identity provider to consult.

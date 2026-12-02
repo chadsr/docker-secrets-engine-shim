@@ -60,6 +60,22 @@ func TestDaemonResolver_GetSecrets_enforces_request_timeout(t *testing.T) {
 	assert.Less(t, time.Since(start), 5*time.Second, "plugin call must be bounded by the request timeout")
 }
 
+// Without a request timeout only the caller's deadline ends a call: a helper may prompt.
+func TestDaemonResolver_GetSecrets_waits_for_the_callers_deadline(t *testing.T) {
+	registry := NewRegistry()
+	registry.Register("hang-plugin", "v0.0.0", secrets.MustParsePattern("**"), hangingService{})
+
+	svc := &DaemonResolver{Registry: registry, Logger: discardLogger()}
+
+	req := &resolverv1.GetSecretsRequest{}
+	req.SetPattern("mysecret")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := svc.GetSecrets(ctx, req)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 // hangingService stands in for a plugin blocked on a credential helper.
 type hangingService struct{}
 
