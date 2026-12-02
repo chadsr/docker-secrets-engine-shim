@@ -21,7 +21,7 @@ import (
 const sePrefix = "se://"
 
 // Characters the runtime cannot set in a container's environment.
-const illegalEnvChars = `!@#$%^&*()-+=\{}[]|;:'",<>?/`
+const illegalEnvChars = `!@#$%^&*()-+=\{}[]|;:'",<>?/` + " "
 
 var (
 	errNotConfigured = errors.New("plugin not configured: cannot resolve se:// values")
@@ -130,17 +130,23 @@ func standaloneSocketPath(uid uint32) string {
 	return fmt.Sprintf("@docker-secrets-engine/%d/daemon.sock", uid)
 }
 
-// configUID is the uid in the NRI drop-in: absent or 0 is root's daemon, and any other key is an error.
+// configUID returns the uid whose daemon resolves se:// values: its own when none is given; other keys are errors.
 func configUID(cfg string) (uint32, error) {
+	if strings.TrimSpace(cfg) == "" {
+		return daemon.OwnUID(), nil
+	}
 	var c struct {
-		UID uint32 `yaml:"uid"`
+		UID *uint32 `yaml:"uid"`
 	}
 	dec := yaml.NewDecoder(strings.NewReader(cfg))
 	dec.KnownFields(true)
 	if err := dec.Decode(&c); err != nil {
 		return 0, fmt.Errorf("parse NRI plugin config: %w", err)
 	}
-	return c.UID, nil
+	if c.UID == nil {
+		return daemon.OwnUID(), nil
+	}
+	return *c.UID, nil
 }
 
 func runNRIPlugin() {

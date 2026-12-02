@@ -116,9 +116,10 @@ func TestConfigUID(t *testing.T) {
 		{"value on the next line", "uid:\n  1000\n", 1000, false},
 		{"other keys", "# comment\nuid: 4242\nother: x\n", 0, true},
 		{"zero is root", "uid: 0\n", 0, false},
-		{"no uid is root", "{}\n", 0, false},
-		{"no value is root", "uid:\n", 0, false},
-		{"empty", "", 0, true},
+		{"no uid is the plugin's own", "{}\n", daemon.OwnUID(), false},
+		{"no value is the plugin's own", "uid:\n", daemon.OwnUID(), false},
+		{"empty is the plugin's own", "", daemon.OwnUID(), false},
+		{"blank is the plugin's own", " \n", daemon.OwnUID(), false},
 		{"comment only", "# nothing\n", 0, true},
 		{"no space after the colon", "uid:1000", 0, true},
 		{"quoted", "uid: \"1000\"\n", 0, true},
@@ -246,7 +247,7 @@ func TestCreateContainer(t *testing.T) {
 
 	t.Run("variable name the runtime cannot set fails closed", func(t *testing.T) {
 		p := &nriPlugin{client: resolvingClient(map[string]string{"a": "1"})}
-		for _, key := range []string{"FOO-BAR", "A(1)"} {
+		for _, key := range []string{"FOO-BAR", "A(1)", "A B"} {
 			_, _, err := p.CreateContainer(t.Context(), nil, &api.Container{Name: "test", Env: []string{key + "=se://a"}})
 			assert.ErrorIs(t, err, errEnvName)
 		}
