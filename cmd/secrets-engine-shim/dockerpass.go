@@ -42,7 +42,7 @@ func runDockerPass() {
 
 	args = stripPass(dockerArgs(args))
 
-	store := credstore.NewFromConfig()
+	store := credstore.NewFromConfig("")
 	var interrupted atomic.Int64
 	ctx, cancel := context.WithCancel(context.Background())
 	sigs := make(chan os.Signal, 1)

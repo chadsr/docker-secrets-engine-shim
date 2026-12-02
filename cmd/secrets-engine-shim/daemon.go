@@ -90,7 +90,7 @@ func registerPassPlugin(logger *logrus.Entry, srv *daemon.Server) {
 	if _, err := apiversion.NewVersion(version); err != nil {
 		logger.Fatalf("invalid version %q: %v", version, err)
 	}
-	pp, err := passplugin.NewPassPlugin(logger, credstore.NewFromConfig())
+	pp, err := passplugin.NewPassPlugin(logger, credstore.NewFromConfig(""))
 	if err != nil {
 		logger.Fatalf("failed to create pass plugin: %v", err)
 	}

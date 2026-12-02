@@ -108,21 +108,40 @@ func mustValue(t *testing.T, s secrets.Secret) string {
 func TestNewFromConfig(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("DOCKER_CONFIG", dir)
-	store := func() *credStore { return NewFromConfig().(*credStore) }
 	configFile := filepath.Join(dir, "config.json")
+	configured := func(s secrets.Store) (string, error) { return s.(*credStore).configured() }
 
-	assert.Equal(t, "", store().helper, "no config file")
+	_, err := configured(NewFromConfig(""))
+	assert.ErrorContains(t, err, "no credential helper configured", "no config file")
 
 	require.NoError(t, os.WriteFile(configFile, []byte("{"), 0o600))
-	assert.ErrorContains(t, store().loadErr, "loading docker config")
+	_, err = configured(NewFromConfig(""))
+	assert.ErrorContains(t, err, "loading docker config")
 
 	for _, cfg := range []string{`{}`, `{"credsStore":""}`} {
 		require.NoError(t, os.WriteFile(configFile, []byte(cfg), 0o600))
-		assert.Equal(t, "", store().helper, cfg)
+		_, err = configured(NewFromConfig(""))
+		assert.ErrorContains(t, err, "no credential helper configured", cfg)
 	}
 
 	require.NoError(t, os.WriteFile(configFile, []byte(`{"credsStore":"pass"}`), 0o600))
-	assert.Equal(t, "docker-credential-pass", store().helper)
+	helper, err := configured(NewFromConfig(""))
+	require.NoError(t, err)
+	assert.Equal(t, "docker-credential-pass", helper)
+
+	// A daemon keeps its store for its lifetime: a helper changed after its start applies without a restart.
+	s := NewFromConfig("")
+	require.NoError(t, os.WriteFile(configFile, []byte(`{"credsStore":"secretservice"}`), 0o600))
+	helper, err = configured(s)
+	require.NoError(t, err)
+	assert.Equal(t, "docker-credential-secretservice", helper)
+
+	// A directory can be named: --config.
+	other := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(other, "config.json"), []byte(`{"credsStore":"pass"}`), 0o600))
+	helper, err = configured(NewFromConfig(other))
+	require.NoError(t, err)
+	assert.Equal(t, "docker-credential-pass", helper)
 }
 
 func TestSaveAndGet(t *testing.T) {

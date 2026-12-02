@@ -34,29 +34,27 @@ const (
 type credStore struct {
 	// helper is the credential helper binary; empty leaves the store unconfigured.
 	helper string
+	// fromConfig and dir name the helper after the Docker config in dir before each use: a daemon keeps one store
+	// for its lifetime, and a helper set or changed meanwhile must apply without a restart.
+	fromConfig bool
+	dir        string
 	// env replaces the process environment for the helper; nil inherits it.
 	env []string
-	// loadErr is surfaced by configured() so config load failures aren't masked as "not configured".
-	loadErr error
 }
 
 var _ secrets.Store = &credStore{}
+
+var errUnconfigured = errors.New("no credential helper configured: set credsStore in the Docker config")
 
 // New returns a store served by the named helper; an empty name leaves it unconfigured.
 func New(helper string) secrets.Store {
 	return &credStore{helper: helper}
 }
 
-// NewFromConfig returns a store served by the Docker config's credsStore helper, or an unconfigured one.
-func NewFromConfig() secrets.Store {
-	cfg, err := config.Load("")
-	if err != nil {
-		return &credStore{loadErr: fmt.Errorf("loading docker config: %w", err)}
-	}
-	if cfg == nil || cfg.CredentialsStore == "" {
-		return New("")
-	}
-	return New("docker-credential-" + cfg.CredentialsStore)
+// NewFromConfig returns a store served by the Docker config's credsStore helper in dir, or an unconfigured one.
+// The config is read before each use, so a helper change applies without a restart; an empty dir is Docker's default.
+func NewFromConfig(dir string) secrets.Store {
+	return &credStore{fromConfig: true, dir: dir}
 }
 
 func idToServerURL(id secrets.ID) string {
@@ -77,20 +75,28 @@ func keyToID(serverURL string) (secrets.ID, error) {
 	return secrets.ParseID(key)
 }
 
-func (s *credStore) configured() error {
-	if s.loadErr != nil {
-		return s.loadErr
+// configured returns the helper to run, or why the store cannot be used.
+func (s *credStore) configured() (string, error) {
+	if !s.fromConfig {
+		if s.helper == "" {
+			return "", errUnconfigured
+		}
+		return s.helper, nil
 	}
-	if s.helper == "" {
-		return errors.New("no credential helper configured: set credsStore in the Docker config")
+	cfg, err := config.Load(s.dir)
+	if err != nil {
+		return "", fmt.Errorf("loading docker config: %w", err)
 	}
-	return nil
+	if cfg == nil || cfg.CredentialsStore == "" {
+		return "", errUnconfigured
+	}
+	return "docker-credential-" + cfg.CredentialsStore, nil
 }
 
 // program runs the helper under the caller's context: a cancelled request ends a helper that is blocked on a prompt.
-func (s *credStore) program(ctx context.Context) client.ProgramFunc {
+func (s *credStore) program(ctx context.Context, helper string) client.ProgramFunc {
 	return func(args ...string) client.Program {
-		cmd := helperCommand(ctx, s.helper, args)
+		cmd := helperCommand(ctx, helper, args)
 		if s.env != nil {
 			cmd.Env = s.env
 		}
@@ -124,7 +130,8 @@ func helperError(err error) error {
 }
 
 func (s *credStore) Save(ctx context.Context, id secrets.ID, secret secrets.Secret) error {
-	if err := s.configured(); err != nil {
+	helper, err := s.configured()
+	if err != nil {
 		return err
 	}
 
@@ -149,7 +156,7 @@ func (s *credStore) Save(ctx context.Context, id secrets.ID, secret secrets.Secr
 		Username:  helperUsername,
 		Secret:    string(val),
 	}
-	return helperError(client.Store(s.program(ctx), creds))
+	return helperError(client.Store(s.program(ctx, helper), creds))
 }
 
 // Upsert is Save: helpers replace an existing entry in place.
@@ -158,10 +165,11 @@ func (s *credStore) Upsert(ctx context.Context, id secrets.ID, secret secrets.Se
 }
 
 func (s *credStore) Get(ctx context.Context, id secrets.ID) (secrets.Secret, error) {
-	if err := s.configured(); err != nil {
+	helper, err := s.configured()
+	if err != nil {
 		return nil, err
 	}
-	cred, err := client.Get(s.program(ctx), idToServerURL(id))
+	cred, err := client.Get(s.program(ctx, helper), idToServerURL(id))
 	if err != nil {
 		if credentials.IsErrCredentialsNotFound(err) {
 			return nil, secrets.ErrNotFound
@@ -174,12 +182,13 @@ func (s *credStore) Get(ctx context.Context, id secrets.ID) (secrets.Secret, err
 }
 
 func (s *credStore) Delete(ctx context.Context, id secrets.ID) error {
-	if err := s.configured(); err != nil {
+	helper, err := s.configured()
+	if err != nil {
 		return err
 	}
-	if err := helperError(client.Erase(s.program(ctx), idToServerURL(id))); err != nil {
+	if err := helperError(client.Erase(s.program(ctx, helper), idToServerURL(id))); err != nil {
 		// docker-credential-pass fails on a missing entry; a missing secret is a no-op.
-		if _, getErr := client.Get(s.program(ctx), idToServerURL(id)); credentials.IsErrCredentialsNotFound(getErr) {
+		if _, getErr := client.Get(s.program(ctx, helper), idToServerURL(id)); credentials.IsErrCredentialsNotFound(getErr) {
 			return nil
 		}
 		return err
@@ -188,8 +197,8 @@ func (s *credStore) Delete(ctx context.Context, id secrets.ID) error {
 }
 
 // list returns the shim entries by ID with their helper key.
-func (s *credStore) list(ctx context.Context) (map[secrets.ID]string, error) {
-	helperList, err := client.List(s.program(ctx))
+func (s *credStore) list(ctx context.Context, helper string) (map[secrets.ID]string, error) {
+	helperList, err := client.List(s.program(ctx, helper))
 	if err != nil {
 		return nil, fmt.Errorf("list secrets: %w", helperError(err))
 	}
@@ -208,10 +217,11 @@ func (s *credStore) list(ctx context.Context) (map[secrets.ID]string, error) {
 }
 
 func (s *credStore) GetAllMetadata(ctx context.Context) (map[secrets.ID]secrets.Secret, error) {
-	if err := s.configured(); err != nil {
+	helper, err := s.configured()
+	if err != nil {
 		return nil, err
 	}
-	entries, err := s.list(ctx)
+	entries, err := s.list(ctx, helper)
 	if err != nil {
 		return nil, err
 	}
@@ -224,10 +234,11 @@ func (s *credStore) GetAllMetadata(ctx context.Context) (map[secrets.ID]secrets.
 }
 
 func (s *credStore) Filter(ctx context.Context, pattern secrets.Pattern) (map[secrets.ID]secrets.Secret, error) {
-	if err := s.configured(); err != nil {
+	helper, err := s.configured()
+	if err != nil {
 		return nil, err
 	}
-	entries, err := s.list(ctx)
+	entries, err := s.list(ctx, helper)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +248,7 @@ func (s *credStore) Filter(ctx context.Context, pattern secrets.Pattern) (map[se
 		if !pattern.Match(id) {
 			continue
 		}
-		cred, err := client.Get(s.program(ctx), trimRegistryLabel(serverURL))
+		cred, err := client.Get(s.program(ctx, helper), trimRegistryLabel(serverURL))
 		if err != nil {
 			// A skipped read would surface as "secret not found" and hide the real failure.
 			return nil, fmt.Errorf("get secret %q: %w", id, helperError(err))
