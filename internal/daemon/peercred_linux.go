@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 
@@ -13,12 +14,21 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ErrUntrustedPeer: the listener runs as another user. Abstract sockets carry no owner, so anyone can bind one.
+// ErrUntrustedPeer means the listener runs as another user. Abstract sockets carry no owner, so anyone can bind one.
 var ErrUntrustedPeer = errors.New("daemon socket is served by another user")
 
 // allowedPeerUID accepts the daemon owner's uid and root (dockerd's NRI plugin).
 func allowedPeerUID(peer, owner uint32) bool {
 	return peer == owner || peer == 0
+}
+
+// OwnUID is this process's uid, as the peer credentials report it. An out-of-range uid matches no peer.
+func OwnUID() uint32 {
+	uid := os.Getuid()
+	if uid < 0 || uint64(uid) > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(uid)
 }
 
 type peerCredListener struct {
@@ -32,7 +42,7 @@ type peerCredListener struct {
 func NewPeerCredListener(l net.Listener) net.Listener {
 	return &peerCredListener{
 		Listener: l,
-		owner:    uint32(os.Getuid()),
+		owner:    OwnUID(),
 		logf:     logrus.WithField("component", "daemon").Warnf,
 	}
 }
@@ -46,16 +56,22 @@ func (l *peerCredListener) Accept() (net.Conn, error) {
 
 		cred := peerCred(conn)
 		if cred == nil {
-			l.logf("closing connection with unknown peer credentials")
-			conn.Close()
+			l.reject(conn, "closing connection with unknown peer credentials")
 			continue
 		}
 		if !allowedPeerUID(cred.Uid, l.owner) {
-			l.logf("closing untrusted connection from uid %d (pid %d)", cred.Uid, cred.Pid)
-			conn.Close()
+			l.reject(conn, "closing untrusted connection from uid %d (pid %d)", cred.Uid, cred.Pid)
 			continue
 		}
 		return conn, nil
+	}
+}
+
+// reject closes a connection that failed the peer check.
+func (l *peerCredListener) reject(conn net.Conn, format string, args ...any) {
+	l.logf(format, args...)
+	if err := conn.Close(); err != nil {
+		l.logf("closing rejected connection: %v", err)
 	}
 }
 
@@ -67,7 +83,7 @@ func DialPeer(uid uint32) func(ctx context.Context, network, addr string) (net.C
 			return nil, err
 		}
 		if cred := peerCred(conn); cred == nil || cred.Uid != uid {
-			conn.Close()
+			_ = conn.Close() // the verdict stands either way
 			return nil, fmt.Errorf("%w: %s", ErrUntrustedPeer, addr)
 		}
 		return conn, nil

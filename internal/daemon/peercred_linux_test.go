@@ -5,7 +5,6 @@ package daemon
 import (
 	"context"
 	"net"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -35,9 +34,9 @@ func TestDialPeer(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.sock")
 	l, err := net.Listen("unix", path)
 	require.NoError(t, err)
-	t.Cleanup(func() { l.Close() })
+	t.Cleanup(func() { require.NoError(t, l.Close()) })
 
-	uid := uint32(os.Getuid())
+	uid := OwnUID()
 	conn, err := DialPeer(uid)(context.Background(), "unix", path)
 	require.NoError(t, err)
 	require.NoError(t, conn.Close())
@@ -53,7 +52,7 @@ func TestPeerCredListener_accepts_same_uid(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.sock")
 	l, err := net.Listen("unix", path)
 	require.NoError(t, err)
-	t.Cleanup(func() { l.Close() })
+	t.Cleanup(func() { require.NoError(t, l.Close()) })
 
 	gated := NewPeerCredListener(l)
 	accepted := make(chan net.Conn, 1)
@@ -66,7 +65,7 @@ func TestPeerCredListener_accepts_same_uid(t *testing.T) {
 
 	client, err := net.Dial("unix", path)
 	require.NoError(t, err)
-	t.Cleanup(func() { client.Close() })
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	_, err = client.Write([]byte("ping"))
 	require.NoError(t, err)
 
@@ -76,7 +75,7 @@ func TestPeerCredListener_accepts_same_uid(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("same-uid connection was not accepted")
 	}
-	t.Cleanup(func() { conn.Close() })
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
 
 	buf := make([]byte, 4)
 	_, err = conn.Read(buf)
