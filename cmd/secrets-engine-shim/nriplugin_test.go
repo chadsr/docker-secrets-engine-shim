@@ -64,7 +64,7 @@ func TestConfigure(t *testing.T) {
 
 func TestDialDaemon(t *testing.T) {
 	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
-	srv := daemon.NewServer(socketPath, engineName, version, commit, date)
+	srv := daemon.NewServer(socketPath, version, commit, date)
 	go srv.ListenAndServe()
 	t.Cleanup(func() { srv.Close() })
 	require.Eventually(t, func() bool {

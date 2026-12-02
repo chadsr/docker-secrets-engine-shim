@@ -1,49 +1,48 @@
 package daemon
 
 import (
-	"net/http"
 	"sync"
 
+	resolverv1rpc "github.com/docker/secrets-engine/plugin/api/resolver/v1/resolverv1rpc"
 	"github.com/docker/secrets-engine/secrets"
 )
 
+// PluginEntry is a registered plugin.
 type PluginEntry struct {
 	Name    string
 	Version string
 	Pattern secrets.Pattern
-	Client  *http.Client
+	Handler resolverv1rpc.ResolverServiceHandler
 }
 
+// Registry holds the registered plugins; it is safe for concurrent use.
 type Registry struct {
 	mu      sync.RWMutex
 	plugins map[string]PluginEntry
 }
 
+// NewRegistry returns an empty Registry.
 func NewRegistry() *Registry {
 	return &Registry{
 		plugins: make(map[string]PluginEntry),
 	}
 }
 
-// Register stores the plugin, replacing any previous entry of that name so a reconnecting plugin gets its new client.
-func (r *Registry) Register(name, version string, pattern secrets.Pattern, client *http.Client) {
+// Register stores the plugin, replacing any previous entry of that name.
+func (r *Registry) Register(
+	name, version string, pattern secrets.Pattern, handler resolverv1rpc.ResolverServiceHandler,
+) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.plugins[name] = PluginEntry{
 		Name:    name,
 		Version: version,
 		Pattern: pattern,
-		Client:  client,
+		Handler: handler,
 	}
 }
 
-// Unregister drops a plugin entry, e.g. when its process exits.
-func (r *Registry) Unregister(name string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.plugins, name)
-}
-
+// FindForPattern returns a plugin whose pattern overlaps pattern.
 func (r *Registry) FindForPattern(pattern secrets.Pattern) (PluginEntry, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -55,15 +54,7 @@ func (r *Registry) FindForPattern(pattern secrets.Pattern) (PluginEntry, bool) {
 	return PluginEntry{}, false
 }
 
-func (r *Registry) SetClient(name string, client *http.Client) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if entry, ok := r.plugins[name]; ok {
-		entry.Client = client
-		r.plugins[name] = entry
-	}
-}
-
+// List returns the registered plugins in no particular order.
 func (r *Registry) List() []PluginEntry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

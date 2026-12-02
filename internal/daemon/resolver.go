@@ -12,17 +12,21 @@ import (
 	"github.com/sirupsen/logrus"
 
 	resolverv1 "github.com/docker/secrets-engine/client/api/resolver/v1"
-	resolverv1rpc "github.com/docker/secrets-engine/plugin/api/resolver/v1/resolverv1rpc"
 	"github.com/docker/secrets-engine/secrets"
 )
 
+// defaultRequestTimeout bounds a call into a plugin when RequestTimeout is zero: a credential helper may prompt.
+const defaultRequestTimeout = 30 * time.Second
+
+// DaemonResolver resolves requests through the registered plugins.
 type DaemonResolver struct {
 	Registry *Registry
 	Logger   *logrus.Entry
-	// RequestTimeout bounds each daemon-to-plugin call; zero means defaultRequestTimeout.
+	// RequestTimeout bounds each call into a plugin; zero means defaultRequestTimeout.
 	RequestTimeout time.Duration
 }
 
+// GetSecrets resolves the pattern and returns the envelopes sorted by ID.
 func (d *DaemonResolver) GetSecrets(
 	ctx context.Context, req *resolverv1.GetSecretsRequest,
 ) (*resolverv1.GetSecretsResponse, error) {
@@ -45,20 +49,15 @@ func (d *DaemonResolver) getSecrets(
 		return nil, rpc.NewError(rpc.CodeNotFound, fmt.Errorf("no plugin registered for pattern %q", patternStr))
 	}
 
-	if entry.Client == nil {
-		return nil, rpc.NewError(rpc.CodeUnavailable, fmt.Errorf("plugin %q has no connection", entry.Name))
-	}
-
-	// Bound the plugin call so a stuck plugin can't hang resolution.
+	// Bound the call so a stuck credential helper cannot hang resolution.
 	ctx, cancel := context.WithTimeout(ctx, d.requestTimeout())
 	defer cancel()
 
-	client := resolverv1rpc.NewResolverServiceClient(entry.Client, "http://unix")
-	resp, err := client.GetSecrets(ctx, req)
+	resp, err := entry.Handler.GetSecrets(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	// The plugin's store is a map: unsorted, "first match wins" picks at random.
+	// The plugin iterates a map, so without sorting "first match" is random.
 	slices.SortFunc(resp.GetEnvelopes(), func(a, b *resolverv1.GetSecretsResponse_Envelope) int {
 		return cmp.Compare(a.GetId(), b.GetId())
 	})

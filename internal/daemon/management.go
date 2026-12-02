@@ -8,10 +8,12 @@ import (
 	rpc "github.com/docker/secrets-engine/plugin/rpc"
 )
 
+// ManagementService answers the plugin management RPCs.
 type ManagementService struct {
 	Registry *Registry
 }
 
+// ListPlugins reports every registered plugin as running and built in.
 func (m *ManagementService) ListPlugins(
 	_ context.Context, _ *pluginsv1.ListPluginsRequest,
 ) (*pluginsv1.ListPluginsResponse, error) {
@@ -21,7 +23,7 @@ func (m *ManagementService) ListPlugins(
 		p := &pluginsv1.Plugin{}
 		p.SetName(e.Name)
 		p.SetVersion(e.Version)
-		p.SetExternal(true)
+		p.SetExternal(false)
 		p.SetRunStatus(pluginsv1.RunStatus_RUN_STATUS_RUNNING)
 		sp := &pluginsv1.SecretsProvider{}
 		sp.SetPattern(e.Pattern.String())
@@ -33,19 +35,21 @@ func (m *ManagementService) ListPlugins(
 	return resp, nil
 }
 
+// EnablePlugin always fails: no shim plugin is configurable.
 func (m *ManagementService) EnablePlugin(
 	_ context.Context, req *pluginsv1.EnablePluginRequest,
 ) (*pluginsv1.EnablePluginResponse, error) {
 	return nil, m.pluginConfigError(req.GetName())
 }
 
+// DisablePlugin always fails: no shim plugin is configurable.
 func (m *ManagementService) DisablePlugin(
 	_ context.Context, req *pluginsv1.DisablePluginRequest,
 ) (*pluginsv1.DisablePluginResponse, error) {
 	return nil, m.pluginConfigError(req.GetName())
 }
 
-// pluginConfigError: no shim plugin is configurable, and an unknown name is not found.
+// pluginConfigError fails for every plugin; an unknown name is not found.
 func (m *ManagementService) pluginConfigError(name string) error {
 	for _, e := range m.Registry.List() {
 		if e.Name == name {
