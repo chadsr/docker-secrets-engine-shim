@@ -87,35 +87,23 @@ docker pass version               show version information
 
 ## How it works
 
-One binary, three entry points, chosen by its file name:
+One binary serves three roles, chosen by its file name:
 
-| Entry point | Role |
+| File name | Role |
 |---|---|
-| `docker-secrets-engine-shim` | Daemon, run as a user service |
-| `docker-pass` | Docker CLI plugin |
-| `10-secrets-engine` | dockerd NRI plugin |
-
-The daemon also listens on `$XDG_CACHE_HOME/docker-secrets-engine/engine.sock`, where Docker MCP connects.
+| `docker-secrets-engine-shim` | The daemon, which resolves `se://` references. Run it as a user service. |
+| `docker-pass` | The `docker pass` CLI plugin. |
+| `10-secrets-engine` | The dockerd plugin that resolves `se://` in container environments. |
 
 ## Security
 
-Secrets live in your credential helper store under `docker-pass://` keys,
-apart from the `docker login` credentials there.
-
-> [!IMPORTANT]
-> Access is per user, not per container: any process running as you or root can resolve any of your secrets.
-> So can anyone who can start a container: every `se://` in it, an image's `ENV` included, is resolved from your store.
-> The daemon is trusted by UID: another user who binds its socket name first sees which secrets `set --force`,
-> `get --reveal` and `rm` name, and can deny them, but never their values.
+Secrets stay in the credential helper you already use for `docker login`.
+Only processes running as you or root can ask the daemon to resolve them.
 
 ## Differences from the official engine
 
 - Linux Docker Engine only (for now)
-- Trusts the daemon by peer UID, not by binary signature
-- Stores secrets via credential helpers, with the same limits as `docker login`: about 64 KiB of UTF-8 without NUL;
-  `pass` also trims trailing newlines
-- Single user per host (the official Docker CE support has the same limitation)
-- No plugins beyond `docker pass` (`docker-auth`, 1Password, CI secrets) and no signed packages
+- No plugins beyond `docker pass` (`docker-auth`, 1Password, CI secrets)
 - No secret metadata: `docker pass set --metadata` fails
 - Containers with `se://` fail to start while the daemon is down or the NRI drop-in is invalid
 - Of several matching secrets, `run` and containers get the one with the lowest ID
