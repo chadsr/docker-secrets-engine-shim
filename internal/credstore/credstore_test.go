@@ -48,7 +48,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// newTestStore is an empty storeWithState; neither is parallel-safe.
+// newTestStore returns an empty storeWithState; neither is parallel-safe.
 func newTestStore(t *testing.T) secrets.Store {
 	t.Helper()
 	return storeWithState(t, nil)
@@ -283,16 +283,18 @@ func TestFilterReturnsGetFailure(t *testing.T) {
 
 	// Skipping the entry would surface as "secret not found" and hide the failure.
 	result, err := s.Filter(ctx, secrets.MustParsePattern("db/*"))
-	require.EqualError(t, err, `get secret "db/a": error getting credentials - err: exit status 1`)
+	want := "get secret \"db/a\": error getting credentials - err: exit status 1, out: `simulated failure`"
+	require.EqualError(t, err, want)
 	assert.Nil(t, result)
 }
 
-func TestHelperError(t *testing.T) {
-	err := errors.New("error storing credentials - err: signal: terminated, out: `{\"Secret\":\"s3cr3t\"}`")
-	assert.EqualError(t, helperError(err), "error storing credentials - err: signal: terminated")
+func TestGetError(t *testing.T) {
+	// A reply can hold the secret; other output is the reason for failing.
+	err := errors.New("error getting credentials - err: signal: terminated, out: `{\"Secret\":\"s3cr3t\"}`")
+	assert.EqualError(t, getError(err), "error getting credentials - err: signal: terminated")
 
-	plain := errors.New("exit status 1")
-	assert.Same(t, plain, helperError(plain))
+	plain := errors.New("error getting credentials - err: exit status 1, out: locked")
+	assert.Same(t, plain, getError(plain))
 }
 
 func TestHelperOutputStaysOutOfErrorsAndLogs(t *testing.T) {
@@ -318,8 +320,10 @@ func TestHelperOutputStaysOutOfErrorsAndLogs(t *testing.T) {
 	assert.NotContains(t, logs.String(), "s3cr3t")
 }
 
+// A child the helper left behind must not keep the call waiting.
 func TestCancelledContextEndsHelper(t *testing.T) {
 	t.Setenv("FAKE_HELPER_SLEEP_MS", "5000")
+	t.Setenv("FAKE_HELPER_CHILD_SLEEP_MS", "5000")
 	s := newTestStore(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)

@@ -10,6 +10,7 @@
 //	FAKE_HELPER_GET_FAIL      space-separated keys whose get fails
 //	FAKE_HELPER_GET_DIE_AFTER get writes the response, then exits 1, like a helper killed mid-reply
 //	FAKE_HELPER_SLEEP_MS      sleeps before answering, like a helper blocked on a prompt
+//	FAKE_HELPER_CHILD_SLEEP_MS forks a child holding the helper's stdout open for this long
 package fakehelper
 
 import (
@@ -17,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -30,7 +32,7 @@ const notFoundMessage = "credentials not found in native keychain"
 // FastExit is the GORACE value that stops re-exec'd test binaries sleeping a second at exit.
 const FastExit = "atexit_sleep_ms=0"
 
-// RuntimeEnv is what a re-exec'd test binary needs: FastExit, and a directory for go test -cover,
+// RuntimeEnv returns what a re-exec'd test binary needs: FastExit, and a directory for go test -cover,
 // which warns on stderr without one.
 func RuntimeEnv(t testing.TB) []string {
 	return []string{"GORACE=" + FastExit, "GOCOVERDIR=" + t.TempDir()}
@@ -70,6 +72,27 @@ func Run() int {
 		}
 	}
 
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "missing action argument")
+		return 1
+	}
+	action := os.Args[1]
+	if action == "sleep" {
+		// The child that fork starts.
+		if len(os.Args) < 3 {
+			return 1
+		}
+		ms, _ := strconv.Atoi(os.Args[2])
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		return 0
+	}
+
+	if ms, err := strconv.Atoi(os.Getenv("FAKE_HELPER_CHILD_SLEEP_MS")); err == nil && ms > 0 {
+		// As pass leaves gpg: a child that outlives the helper.
+		self, _ := os.Executable()
+		fork(self, ms)
+	}
+
 	if ms, err := strconv.Atoi(os.Getenv("FAKE_HELPER_SLEEP_MS")); err == nil && ms > 0 {
 		time.Sleep(time.Duration(ms) * time.Millisecond)
 	}
@@ -81,12 +104,6 @@ func Run() int {
 		rest.WriteString(scanner.Text())
 		rest.WriteString("\n")
 	}
-
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "missing action argument")
-		return 1
-	}
-	action := os.Args[1]
 
 	switch action {
 	case "store":
@@ -156,6 +173,14 @@ func writeJSON(v any) int {
 		return 1
 	}
 	return 0
+}
+
+// fork starts a child that keeps this helper's stdout open for ms milliseconds.
+func fork(self string, ms int) {
+	child := exec.Command(self)
+	child.Args = append(child.Args, "sleep", strconv.Itoa(ms))
+	child.Stdout = os.Stdout
+	_ = child.Start()
 }
 
 func save(root *os.Root, name string, creds map[string]entry) int {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/docker/cli/cli/config"
@@ -106,9 +107,11 @@ func (s *credStore) program(ctx context.Context, helper string) client.ProgramFu
 }
 
 // helperCommand builds the helper's command. Binary as a parameter, args via cmd.Args: the form gosec G204 accepts.
+// WaitDelay stops the wait for a child, such as gpg, that outlives the helper.
 func helperCommand(ctx context.Context, helper string, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, helper)
 	cmd.Args = append(cmd.Args, args...)
+	cmd.WaitDelay = time.Second
 	return cmd
 }
 
@@ -118,12 +121,9 @@ func (p shellProgram) Output() ([]byte, error) { return p.cmd.Output() }
 
 func (p shellProgram) Input(in io.Reader) { p.cmd.Stdin = in }
 
-// helperError drops the helper's output from an error: a response written before a crash can hold the secret.
-func helperError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if msg, _, found := strings.Cut(err.Error(), ", out: `"); found {
+// getError drops a JSON reply, which can hold the secret, and keeps the helper's reason for failing.
+func getError(err error) error {
+	if msg, out, found := strings.Cut(err.Error(), ", out: `"); found && strings.HasPrefix(out, "{") {
 		return errors.New(msg)
 	}
 	return err
@@ -156,7 +156,7 @@ func (s *credStore) Save(ctx context.Context, id secrets.ID, secret secrets.Secr
 		Username:  helperUsername,
 		Secret:    string(val),
 	}
-	return helperError(client.Store(s.program(ctx, helper), creds))
+	return client.Store(s.program(ctx, helper), creds)
 }
 
 // Upsert is Save: helpers replace an existing entry in place.
@@ -174,7 +174,7 @@ func (s *credStore) Get(ctx context.Context, id secrets.ID) (secrets.Secret, err
 		if credentials.IsErrCredentialsNotFound(err) {
 			return nil, secrets.ErrNotFound
 		}
-		return nil, fmt.Errorf("get secret: %w", helperError(err))
+		return nil, fmt.Errorf("get secret: %w", getError(err))
 	}
 
 	// No metadata: Save rejects it, so a value read here passes Save again.
@@ -186,7 +186,7 @@ func (s *credStore) Delete(ctx context.Context, id secrets.ID) error {
 	if err != nil {
 		return err
 	}
-	if err := helperError(client.Erase(s.program(ctx, helper), idToServerURL(id))); err != nil {
+	if err := client.Erase(s.program(ctx, helper), idToServerURL(id)); err != nil {
 		// docker-credential-pass fails on a missing entry; a missing secret is a no-op.
 		if _, getErr := client.Get(s.program(ctx, helper), idToServerURL(id)); credentials.IsErrCredentialsNotFound(getErr) {
 			return nil
@@ -200,7 +200,7 @@ func (s *credStore) Delete(ctx context.Context, id secrets.ID) error {
 func (s *credStore) list(ctx context.Context, helper string) (map[secrets.ID]string, error) {
 	helperList, err := client.List(s.program(ctx, helper))
 	if err != nil {
-		return nil, fmt.Errorf("list secrets: %w", helperError(err))
+		return nil, fmt.Errorf("list secrets: %w", err)
 	}
 
 	entries := make(map[secrets.ID]string, len(helperList))
@@ -251,7 +251,7 @@ func (s *credStore) Filter(ctx context.Context, pattern secrets.Pattern) (map[se
 		cred, err := client.Get(s.program(ctx, helper), trimRegistryLabel(serverURL))
 		if err != nil {
 			// A skipped read would surface as "secret not found" and hide the real failure.
-			return nil, fmt.Errorf("get secret %q: %w", id, helperError(err))
+			return nil, fmt.Errorf("get secret %q: %w", id, getError(err))
 		}
 		result[id] = pass.NewPassValue([]byte(cred.Secret))
 	}
