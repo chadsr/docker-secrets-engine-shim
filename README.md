@@ -27,7 +27,7 @@ Or from source (Go, version in `go.mod`):
 ```bash
 make all
 sudo install -Dm755 dist/docker-secrets-engine-shim /usr/bin/docker-secrets-engine-shim
-sudo ln -sf docker-secrets-engine-shim /usr/bin/docker-pass
+sudo install -Dm644 LICENSE /usr/share/licenses/docker-secrets-engine-shim/LICENSE
 mkdir -p ~/.docker/cli-plugins
 ln -sf /usr/bin/docker-secrets-engine-shim ~/.docker/cli-plugins/docker-pass
 
@@ -38,12 +38,25 @@ sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/lib/docker/nri-plugins/10-s
 
 ### Enable se:// resolution in containers
 
-Merge `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}` into `/etc/docker/daemon.json`:
+Add `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}` to `/etc/docker/daemon.json` by hand
+(create the file if missing, back it up if not), then:
 
 ```bash
 sudo install -d /etc/docker/nri/conf.d
-echo "uid: $(id -u)" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf   # secrets come from this user's store
-sudo systemctl restart docker
+echo "uid: ${SUDO_UID:-$(id -u)}" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf   # secrets come from this user's store
+sudo dockerd --validate --config-file=/etc/docker/daemon.json
+sudo systemctl restart docker   # stops the running containers
+```
+
+### Uninstall
+
+Remove `nri-opts` from `/etc/docker/daemon.json`, then:
+
+```bash
+sudo rm -f /etc/docker/nri/conf.d/10-secrets-engine.conf /usr/lib/docker/nri-plugins/10-secrets-engine
+sudo systemctl restart docker   # stops the running containers
+sudo rm -f /usr/bin/docker-secrets-engine-shim /usr/share/licenses/docker-secrets-engine-shim/LICENSE
+rm -f ~/.docker/cli-plugins/docker-pass
 ```
 
 ## Usage
@@ -91,6 +104,9 @@ apart from the `docker login` credentials there.
 
 > [!IMPORTANT]
 > Access is per user, not per container: any process running as you or root can resolve any of your secrets.
+> So can anyone who can start a container: every `se://` in it, an image's `ENV` included, is resolved from your store.
+> The daemon is trusted by UID: another user who binds its socket name first sees which secrets `set --force`,
+> `get --reveal` and `rm` name, and can deny them, but never their values.
 
 ## Differences from the official engine
 
@@ -101,7 +117,8 @@ apart from the `docker login` credentials there.
 - Single user per host (the official Docker CE support has the same limitation)
 - No plugins beyond `docker pass` (`docker-auth`, 1Password, CI secrets) and no signed packages
 - No secret metadata: `docker pass set --metadata` fails
-- Containers with `se://` fail to start while the daemon is down
+- Containers with `se://` fail to start while the daemon is down or the NRI drop-in is invalid
+- Of several matching secrets, `run` and containers get the one with the lowest ID
 
 ## Development
 
