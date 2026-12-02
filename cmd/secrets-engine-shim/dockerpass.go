@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
@@ -40,9 +41,10 @@ func runDockerPass() {
 		return
 	}
 
-	args = stripPass(dockerArgs(args))
+	rest, configDir := dockerArgs(args)
+	args = stripPass(rest)
 
-	store := credstore.NewFromConfig("")
+	store := credstore.NewFromConfig(configDir)
 	var interrupted atomic.Int64
 	ctx, cancel := context.WithCancel(context.Background())
 	sigs := make(chan os.Signal, 1)
@@ -122,9 +124,11 @@ func runDockerPass() {
 	}
 }
 
-// dockerArgs consumes the docker CLI's global options ahead of `pass`; only `--config` has an effect here.
+// dockerArgs consumes the docker CLI's global options ahead of `pass` and returns the rest, with the directory
+// `--config` names: the only option with an effect here, and one the store takes as a parameter rather than through
+// DOCKER_CONFIG, which `run` would hand to its child.
 // The list mirrors docker/cli `cli/flags/options.go` by hand: importing it would pull in the docker client.
-func dockerArgs(args []string) []string {
+func dockerArgs(args []string) ([]string, string) {
 	global := pflag.NewFlagSet("docker", pflag.ContinueOnError)
 	global.SetInterspersed(false)
 	global.SetOutput(io.Discard)
@@ -144,19 +148,21 @@ func dockerArgs(args []string) []string {
 		fmt.Fprintln(os.Stderr, flagUsage(err, "docker pass", "docker pass"))
 		os.Exit(125)
 	}
+	configDir := ""
 	if global.Changed("config") {
-		dir, _ := global.GetString("config")
-		if err := os.Setenv("DOCKER_CONFIG", dir); err != nil {
-			fmt.Fprintln(os.Stderr, flagError{fmt.Errorf("setting DOCKER_CONFIG: %w", err)})
-			os.Exit(125)
-		}
+		configDir, _ = global.GetString("config")
 	}
 	rest := global.Args()
 	if help, _ := global.GetBool("help"); help {
-		// Trailing, so cobra applies it to the subcommand, as docker does.
-		rest = append(rest, "--help")
+		// Behind the command name, so cobra applies the help to it as docker does, and ahead of any `--`,
+		// behind which it would be an argument: `rm -- NAME` would delete NAME.
+		i := slices.Index(rest, "--")
+		if i < 0 {
+			i = len(rest)
+		}
+		rest = slices.Insert(rest, i, "--help")
 	}
-	return rest
+	return rest, configDir
 }
 
 // stripPass drops the `pass` token the docker CLI forwards, also in its `__complete` calls.

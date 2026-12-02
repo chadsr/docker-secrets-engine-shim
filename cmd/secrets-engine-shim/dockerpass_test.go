@@ -224,6 +224,12 @@ func TestDockerPassStoreCommands(t *testing.T) {
 		{
 			name: "help before pass", args: []string{"--help", "pass", "ls"}, rc: 0, outHas: "Usage:\n  docker pass ls",
 		},
+		// Behind `--`, an appended --help would be an argument to rm; the next step proves `a` survived.
+		{
+			name: "help before pass and --", args: []string{"--help", "pass", "rm", "--", "a"}, rc: 0,
+			outHas: "Usage:\n  docker pass rm",
+		},
+		{name: "get after help", args: []string{"get", "a"}, rc: 0, out: "ID: a\nValue: **********\n"},
 		{
 			name: "completion", args: []string{"__complete", "pass", "l"}, rc: 0, outHas: "ls\t",
 			err: "Completion ended with directive: ShellCompDirectiveNoFileComp\n",
@@ -293,4 +299,18 @@ func TestDockerPassConfigOption(t *testing.T) {
 		},
 	}
 	runPassSteps(t, env, steps)
+}
+
+// `--config` reaches the store as a parameter, never as DOCKER_CONFIG: `run` hands its environment to its child.
+func TestDockerArgsConfig(t *testing.T) {
+	before, wasSet := os.LookupEnv("DOCKER_CONFIG")
+	dir := t.TempDir()
+
+	rest, configDir := dockerArgs([]string{"--config", dir, "pass", "ls"})
+
+	assert.Equal(t, []string{"pass", "ls"}, rest)
+	assert.Equal(t, dir, configDir)
+	after, isSet := os.LookupEnv("DOCKER_CONFIG")
+	assert.Equal(t, wasSet, isSet)
+	assert.Equal(t, before, after)
 }
