@@ -6,7 +6,10 @@
 //	FAKE_HELPER_STATE         path to the JSON state file (required)
 //	FAKE_HELPER_PREFIX        list returns keys prefixed with "Registry credentials for "
 //	FAKE_HELPER_ERASE_MISSING erasing an unknown key fails, like docker-credential-pass
+//	FAKE_HELPER_ERASE_FAIL    space-separated keys whose erase fails
 //	FAKE_HELPER_GET_FAIL      space-separated keys whose get fails
+//	FAKE_HELPER_GET_DIE_AFTER get writes the response, then exits 1, like a helper killed mid-reply
+//	FAKE_HELPER_SLEEP_MS      sleeps before answering, like a helper blocked on a prompt
 package fakehelper
 
 import (
@@ -14,9 +17,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const notFoundMessage = "credentials not found in native keychain"
@@ -35,6 +41,12 @@ type entry struct {
 	Secret   string `json:"Secret"`
 }
 
+// MarshalJSON spells out the default marshalling, as gosec G117 requires.
+func (e entry) MarshalJSON() ([]byte, error) {
+	type wire entry
+	return json.Marshal(wire(e))
+}
+
 // Run serves one helper request and returns the process exit code.
 func Run() int {
 	state := os.Getenv("FAKE_HELPER_STATE")
@@ -42,13 +54,24 @@ func Run() int {
 		fmt.Fprintln(os.Stderr, "FAKE_HELPER_STATE not set")
 		return 1
 	}
+	root, err := os.OpenRoot(filepath.Dir(state))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "open state directory: %v\n", err)
+		return 1
+	}
+	defer func() { _ = root.Close() }()
+	name := filepath.Base(state)
 
 	creds := map[string]entry{}
-	if data, err := os.ReadFile(state); err == nil {
+	if data, err := root.ReadFile(name); err == nil {
 		if err := json.Unmarshal(data, &creds); err != nil {
 			fmt.Fprintf(os.Stderr, "corrupt state: %v\n", err)
 			return 1
 		}
+	}
+
+	if ms, err := strconv.Atoi(os.Getenv("FAKE_HELPER_SLEEP_MS")); err == nil && ms > 0 {
+		time.Sleep(time.Duration(ms) * time.Millisecond)
 	}
 
 	scanner := bufio.NewScanner(os.Stdin)
@@ -77,7 +100,7 @@ func Run() int {
 			return 1
 		}
 		creds[c.ServerURL] = entry{Username: c.Username, Secret: c.Secret}
-		return save(state, creds)
+		return save(root, name, creds)
 	case "get":
 		url := strings.TrimSpace(rest.String())
 		if _, ok := creds[url]; ok && slices.Contains(strings.Fields(os.Getenv("FAKE_HELPER_GET_FAIL")), url) {
@@ -89,19 +112,28 @@ func Run() int {
 			fmt.Println(notFoundMessage)
 			return 1
 		}
-		return writeJSON(struct {
+		code := 0
+		if os.Getenv("FAKE_HELPER_GET_DIE_AFTER") != "" {
+			code = 1
+		}
+		writeJSON(struct {
 			ServerURL string `json:"ServerURL"`
 			Username  string `json:"Username"`
 			Secret    string `json:"Secret"`
 		}{url, e.Username, e.Secret})
+		return code
 	case "erase":
 		url := strings.TrimSpace(rest.String())
+		if slices.Contains(strings.Fields(os.Getenv("FAKE_HELPER_ERASE_FAIL")), url) {
+			fmt.Println("simulated failure")
+			return 1
+		}
 		if _, ok := creds[url]; !ok && os.Getenv("FAKE_HELPER_ERASE_MISSING") != "" {
 			fmt.Printf("Error: %s is not in the password store.\n", url)
 			return 1
 		}
 		delete(creds, url)
-		return save(state, creds)
+		return save(root, name, creds)
 	case "list":
 		out := map[string]string{}
 		for url, e := range creds {
@@ -126,13 +158,13 @@ func writeJSON(v any) int {
 	return 0
 }
 
-func save(path string, creds map[string]entry) int {
+func save(root *os.Root, name string, creds map[string]entry) int {
 	data, err := json.Marshal(creds)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "marshal state: %v\n", err)
 		return 1
 	}
-	if err := os.WriteFile(path, data, 0o600); err != nil {
+	if err := root.WriteFile(name, data, 0o600); err != nil {
 		fmt.Fprintf(os.Stderr, "write state: %v\n", err)
 		return 1
 	}

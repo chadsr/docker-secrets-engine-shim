@@ -5,7 +5,6 @@ package credstore
 import (
 	"bufio"
 	"context"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,19 +25,24 @@ import (
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
 )
 
-// Upstream's helper mains are just credentials.Serve(x{}), so this binary can stand in for them.
+// The helpers' mains are just credentials.Serve(x{}), so this binary can stand in for them.
 func init() {
 	realHelpers["pass"] = passhelper.Pass{}
 	realHelpers["secretservice"] = secretservice.Secretservice{}
 }
 
-// backend is one upstream credential helper and the environment it runs with.
+// backend is one real credential helper and the environment it runs with.
 type backend struct {
 	t      *testing.T
 	name   string
 	helper string
 	env    []string // allowlist: no child process ever sees the user's real stores
 	store  secrets.Store
+}
+
+// newWithEnv runs the helper with the given environment, so tests can keep a real helper off the user's stores.
+func newWithEnv(helper string, env []string) secrets.Store {
+	return &credStore{helper: helper, env: env}
 }
 
 // TestBackendConformance runs the SDK's store contract against the real helpers.
@@ -69,7 +73,8 @@ func newBackend(t *testing.T, name string) *backend {
 	} else {
 		b.setupSecretservice(home)
 	}
-	b.store = New(b.program)
+	// The store takes the final environment: the secretservice backend adds its bus address during setup.
+	b.store = newWithEnv(b.helper, b.env)
 	b.waitReady()
 	return b
 }
@@ -87,23 +92,18 @@ func needTools(t *testing.T, names ...string) {
 	}
 }
 
-// program runs the helper with only the backend's allowlisted environment.
-func (b *backend) program(args ...string) client.Program {
-	cmd := exec.CommandContext(b.t.Context(), b.helper, args...)
+// rawProgram runs the helper with only the backend's allowlisted environment, bypassing the store.
+func (b *backend) rawProgram(args ...string) client.Program {
+	cmd := helperCommand(b.t.Context(), b.helper, args)
 	cmd.Env = b.env
 	cmd.Stderr = os.Stderr
-	return &cmdProgram{cmd}
+	return shellProgram{cmd}
 }
-
-type cmdProgram struct{ cmd *exec.Cmd }
-
-func (p *cmdProgram) Output() ([]byte, error) { return p.cmd.Output() }
-func (p *cmdProgram) Input(in io.Reader)      { p.cmd.Stdin = in }
 
 // run executes a backend tool with the allowlisted environment and returns its output.
 func (b *backend) run(name string, args ...string) string {
 	b.t.Helper()
-	cmd := exec.CommandContext(b.t.Context(), name, args...)
+	cmd := helperCommand(b.t.Context(), name, args)
 	cmd.Env = b.env
 	out, err := cmd.CombinedOutput()
 	require.NoError(b.t, err, "%s %s:\n%s", name, strings.Join(args, " "), out)
@@ -188,13 +188,15 @@ func (b *backend) startKeyring() *exec.Cmd {
 }
 
 // waitReady polls until the helper answers, then checks the private store is empty.
+// It builds its own store: during setup b.store does not exist yet.
 func (b *backend) waitReady() {
 	t := b.t
+	store := newWithEnv(b.helper, b.env)
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		list, err := client.List(b.program)
+		meta, err := store.GetAllMetadata(t.Context())
 		if err == nil {
-			require.Empty(t, list, "helper store is not empty")
+			require.Empty(t, meta, "helper store is not empty")
 			return
 		}
 		if time.Now().After(deadline) {
@@ -214,7 +216,7 @@ func conformance(t *testing.T, b *backend) {
 	}
 	// entriesFor counts helper entries that map back to the secret ID.
 	entriesFor := func(t *testing.T, s string) int {
-		list, err := client.List(b.program)
+		list, err := client.List(b.rawProgram)
 		require.NoError(t, err)
 		n := 0
 		for key := range list {
@@ -269,7 +271,7 @@ func conformance(t *testing.T, b *backend) {
 
 	t.Run("DockerLoginEntryUntouched", func(t *testing.T) {
 		seed := func(key, username string) {
-			require.NoError(t, client.Store(b.program, &credentials.Credentials{
+			require.NoError(t, client.Store(b.rawProgram, &credentials.Credentials{
 				ServerURL: key, Username: username, Secret: "login-secret",
 			}))
 		}
@@ -279,7 +281,7 @@ func conformance(t *testing.T, b *backend) {
 		require.NoError(t, b.store.Save(ctx, id(t, "index.docker.io/v1"), pass.NewPassValue([]byte("token"))))
 		assert.Equal(t, "token", get(t, "index.docker.io/v1"))
 
-		cred, err := client.Get(b.program, hubLoginKey)
+		cred, err := client.Get(b.rawProgram, hubLoginKey)
 		require.NoError(t, err)
 		assert.Equal(t, "bob", cred.Username)
 		assert.Equal(t, "login-secret", cred.Secret)
@@ -287,7 +289,7 @@ func conformance(t *testing.T, b *backend) {
 		_, err = b.store.Get(ctx, id(t, "5000"))
 		assert.ErrorIs(t, err, secrets.ErrNotFound)
 		assert.NoError(t, b.store.Delete(ctx, id(t, "5000")))
-		cred, err = client.Get(b.program, "docker-pass:5000")
+		cred, err = client.Get(b.rawProgram, "docker-pass:5000")
 		require.NoError(t, err)
 		assert.Equal(t, "carol", cred.Username)
 		assert.Equal(t, "login-secret", cred.Secret)
@@ -321,7 +323,7 @@ func conformance(t *testing.T, b *backend) {
 		}
 		// None of these may surface as secrets.
 		for _, key := range []string{"https://registry.example.com", "registry.example.com", "https://foo.example.com?x=1"} {
-			require.NoError(t, client.Store(b.program, &credentials.Credentials{
+			require.NoError(t, client.Store(b.rawProgram, &credentials.Credentials{
 				ServerURL: key, Username: "bob", Secret: "login-secret",
 			}))
 		}
