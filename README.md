@@ -10,9 +10,10 @@ Secrets are referenced as `se://NAME`, which keeps secret literals out of Compos
 
 ## Prerequisites
 
-- Linux with Docker Engine 29.2+
+- Linux with Docker Engine 29.2+ in rootful mode
 - A credential helper from [docker-credential-helpers](https://github.com/docker/docker-credential-helpers),
-  set as `credsStore` in `~/.docker/config.json` as for `docker login`: `pass` (works headless) or `secretservice`
+  set as `credsStore` in `~/.docker/config.json` as for `docker login`: `pass`
+  (works headless with a passphrase-less GPG key) or `secretservice`
 
 ## Install
 
@@ -43,7 +44,8 @@ Add `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}`
 
 ```bash
 sudo install -d /etc/docker/nri/conf.d
-echo "uid: ${SUDO_UID:-$(id -u)}" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf   # secrets come from this user's store
+# The uid selects the store, and 0 is root's: run this from your own shell, not a root shell.
+echo "uid: ${SUDO_UID:-$(id -u)}" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf
 sudo dockerd --validate --config-file=/etc/docker/daemon.json
 sudo systemctl restart docker   # stops the running containers
 ```
@@ -53,10 +55,14 @@ sudo systemctl restart docker   # stops the running containers
 Remove `nri-opts` from `/etc/docker/daemon.json`, then:
 
 ```bash
+systemctl --user disable --now docker-secrets-engine-shim   # only when it runs as a user service
+rm -f ~/.config/systemd/user/docker-secrets-engine-shim.service && systemctl --user daemon-reload
 sudo rm -f /etc/docker/nri/conf.d/10-secrets-engine.conf /usr/lib/docker/nri-plugins/10-secrets-engine
+sudo dockerd --validate --config-file=/etc/docker/daemon.json
 sudo systemctl restart docker   # stops the running containers
 sudo rm -f /usr/bin/docker-secrets-engine-shim /usr/share/licenses/docker-secrets-engine-shim/LICENSE
 rm -f ~/.docker/cli-plugins/docker-pass
+rm -rf ~/.cache/docker-secrets-engine
 ```
 
 ## Usage
@@ -113,4 +119,5 @@ Only processes running as you or root can ask the daemon to resolve them.
 ```bash
 make test              # unit tests
 make test-integration  # real pass and secretservice backends; needs pass, gpg, gnome-keyring, dbus and libsecret headers
+hk check --all         # lint and format checks; needs the libsecret headers too
 ```
