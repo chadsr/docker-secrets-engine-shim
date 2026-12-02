@@ -128,7 +128,7 @@ func unixHTTPClient(socketPath string) *http.Client {
 	}
 }
 
-// The socket file appears at bind, before listen: only a dial proves the listener is up.
+// waitForSocket dials until the listener answers: the socket file appears at bind, before listen.
 func waitForSocket(t *testing.T, socketPath string) {
 	t.Helper()
 	require.EventuallyWithT(t, func(c *assert.CollectT) {

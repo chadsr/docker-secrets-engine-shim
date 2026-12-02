@@ -132,7 +132,7 @@ func closeListeners(logger *logrus.Entry, listeners ...net.Listener) {
 	}
 }
 
-// drain gives running requests two seconds, then cuts them.
+// drain caps graceful shutdown at two seconds, so a hung request cannot stall exit.
 func drain(srv *daemon.Server) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -149,7 +149,7 @@ func serveErr(err error) error {
 	return err
 }
 
-// harden: no core dumps, no ptrace or /proc/<pid>/mem.
+// harden blocks the same-uid paths to secrets in memory: core dumps, ptrace and /proc/<pid>/mem.
 func harden() error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err

@@ -22,7 +22,7 @@ func allowedPeerUID(peer, owner uint32) bool {
 	return peer == owner || peer == 0
 }
 
-// OwnUID is this process's uid, as the peer credentials report it. An out-of-range uid matches no peer.
+// OwnUID returns this process's uid, as the peer credentials report it. An out-of-range uid matches no peer.
 func OwnUID() uint32 {
 	uid := os.Getuid()
 	if uid < 0 || uint64(uid) > math.MaxUint32 {

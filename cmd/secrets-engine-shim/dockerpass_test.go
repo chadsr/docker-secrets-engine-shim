@@ -301,7 +301,7 @@ func TestDockerPassConfigOption(t *testing.T) {
 	runPassSteps(t, env, steps)
 }
 
-// `--config` reaches the store as a parameter, never as DOCKER_CONFIG: `run` hands its environment to its child.
+// `--config` never becomes DOCKER_CONFIG, which `run`'s child would inherit.
 func TestDockerArgsConfig(t *testing.T) {
 	before, wasSet := os.LookupEnv("DOCKER_CONFIG")
 	dir := t.TempDir()

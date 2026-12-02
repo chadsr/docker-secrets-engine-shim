@@ -58,7 +58,7 @@ func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (
 	return 0, nil
 }
 
-// The dialer only sees the base URL's host, so the socket path and the peer check ride in the closure.
+// dialDaemon sees only the base URL's host, so the path and the peer check ride in the closure.
 func dialDaemon(uid uint32, socketPath string) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return daemon.DialPeer(uid)(ctx, "unix", socketPath)

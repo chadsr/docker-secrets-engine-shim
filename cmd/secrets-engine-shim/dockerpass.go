@@ -124,9 +124,8 @@ func runDockerPass() {
 	}
 }
 
-// dockerArgs consumes the docker CLI's global options ahead of `pass` and returns the rest, with the directory
-// `--config` names: the only option with an effect here, and one the store takes as a parameter rather than through
-// DOCKER_CONFIG, which `run` would hand to its child.
+// dockerArgs consumes the docker CLI's global options ahead of `pass`; `--config` comes back as a directory for the
+// store, not as DOCKER_CONFIG, which `run`'s child would inherit.
 // The list mirrors docker/cli `cli/flags/options.go` by hand: importing it would pull in the docker client.
 func dockerArgs(args []string) ([]string, string) {
 	global := pflag.NewFlagSet("docker", pflag.ContinueOnError)
@@ -154,8 +153,7 @@ func dockerArgs(args []string) ([]string, string) {
 	}
 	rest := global.Args()
 	if help, _ := global.GetBool("help"); help {
-		// Behind the command name, so cobra applies the help to it as docker does, and ahead of any `--`,
-		// behind which it would be an argument: `rm -- NAME` would delete NAME.
+		// Ahead of any `--`: behind one, `rm -- NAME --help` would delete NAME.
 		i := slices.Index(rest, "--")
 		if i < 0 {
 			i = len(rest)
@@ -180,7 +178,7 @@ func stripPass(args []string) []string {
 	return args
 }
 
-// exitCode is 125 for a flag error, the child's status for a failed `run`, else 1.
+// exitCode returns 125 for a flag error, the child's status for a failed `run`, else 1.
 func exitCode(err error) int {
 	var flagErr flagError
 	var childErr *commands.ExitCodeError

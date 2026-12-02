@@ -11,6 +11,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
+// Overwritten at build by -ldflags -X (Makefile); the defaults are what go build and go test see.
 var (
 	version = "v0.0.0"
 	commit  = "unknown"

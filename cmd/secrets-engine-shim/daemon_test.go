@@ -27,7 +27,7 @@ func isolateCache(t *testing.T) string {
 	return filepath.Join(dir, "docker-secrets-engine")
 }
 
-// --help must not start the daemon, which would unlink the live daemon's socket.
+// --help must not reach daemonMain, which binds the sockets and serves until signalled.
 func TestDaemonCommandHelp(t *testing.T) {
 	socketDir := isolateCache(t)
 

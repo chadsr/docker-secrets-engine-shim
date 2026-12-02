@@ -35,8 +35,7 @@ const (
 type credStore struct {
 	// helper is the credential helper binary; empty leaves the store unconfigured.
 	helper string
-	// fromConfig and dir name the helper after the Docker config in dir before each use: a daemon keeps one store
-	// for its lifetime, and a helper set or changed meanwhile must apply without a restart.
+	// fromConfig: the helper comes from the Docker config in dir.
 	fromConfig bool
 	dir        string
 	// env replaces the process environment for the helper; nil inherits it.
@@ -52,8 +51,8 @@ func New(helper string) secrets.Store {
 	return &credStore{helper: helper}
 }
 
-// NewFromConfig returns a store served by the Docker config's credsStore helper in dir, or an unconfigured one.
-// The config is read before each use, so a helper change applies without a restart; an empty dir is Docker's default.
+// NewFromConfig returns a store served by the Docker config's credsStore helper in dir (empty: Docker's default),
+// read before each use so that a helper change applies without a restart.
 func NewFromConfig(dir string) secrets.Store {
 	return &credStore{fromConfig: true, dir: dir}
 }
