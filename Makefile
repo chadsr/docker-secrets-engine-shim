@@ -1,4 +1,4 @@
-VERSION  ?= $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null || echo v0.0.0-dev)
+VERSION  := $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null || echo v0.0.0-dev)
 COMMIT   := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 DATE     := $(shell TZ=UTC git log -1 --format=%cd --date=format:%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
 	|| date -u +%Y-%m-%dT%H:%M:%SZ)
