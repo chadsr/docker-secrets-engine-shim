@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 // Checked without running: a misnamed copy must not start a daemon.
 func TestDispatch(t *testing.T) {
 	for name, want := range map[string]func(){
-		"docker-pass": runDockerPass, "pass": runDockerPass,
+		"docker-pass": runDockerPass, "pass": runDockerPass, "docker-pass.bak": runDockerPass,
 		"10-secrets-engine": runNRIPlugin, "docker-secrets-engine-shim": runDaemon,
 	} {
 		assert.Equal(t, reflect.ValueOf(want).Pointer(), reflect.ValueOf(dispatch(name)).Pointer(), name)

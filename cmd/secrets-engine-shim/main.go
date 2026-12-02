@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/sirupsen/logrus"
 )
@@ -40,6 +41,8 @@ func main() {
 }
 
 func dispatch(name string) func() {
+	// The last extension is dropped, so a copy like docker-pass.bak keeps its role.
+	name = strings.TrimSuffix(name, filepath.Ext(name))
 	switch name {
 	case cmdDockerPass, cmdPass:
 		return runDockerPass
