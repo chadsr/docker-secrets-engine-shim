@@ -88,7 +88,7 @@ type passStep struct {
 	err        string   // exact stderr
 }
 
-// passCommand builds the command in the form gosec G204 accepts, see helperCommand.
+// passCommand builds the docker-pass command.
 func passCommand(bin string, args []string) *exec.Cmd {
 	cmd := exec.Command(bin)
 	cmd.Args = append(cmd.Args, args...)

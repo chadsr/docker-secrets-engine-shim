@@ -43,7 +43,7 @@ type entry struct {
 	Secret   string `json:"Secret"`
 }
 
-// MarshalJSON spells out the default marshalling, as gosec G117 requires.
+// MarshalJSON spells out the default encoding.
 func (e entry) MarshalJSON() ([]byte, error) {
 	type wire entry
 	return json.Marshal(wire(e))

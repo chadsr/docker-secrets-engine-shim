@@ -105,7 +105,7 @@ func (s *credStore) program(ctx context.Context, helper string) client.ProgramFu
 	}
 }
 
-// helperCommand builds the helper's command. Binary as a parameter, args via cmd.Args: the form gosec G204 accepts.
+// helperCommand builds the helper's command.
 // WaitDelay stops the wait for a child, such as gpg, that outlives the helper.
 func helperCommand(ctx context.Context, helper string, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, helper)
