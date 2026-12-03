@@ -89,6 +89,20 @@ func TestListenUnixNonSocketFileRefused(t *testing.T) {
 	require.FileExists(t, path)
 }
 
+func TestListenUnixRefusesUnsafeDirectory(t *testing.T) {
+	for _, mode := range []os.FileMode{0o770, 0o707} {
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, mode))
+		path := filepath.Join(dir, "engine.sock")
+
+		l, err := ListenUnix(path)
+
+		require.ErrorContains(t, err, "writable by no one else")
+		require.Nil(t, l)
+		require.NoFileExists(t, path)
+	}
+}
+
 func TestListenUnixAbstractBindExclusive(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("abstract sockets are linux-only")
