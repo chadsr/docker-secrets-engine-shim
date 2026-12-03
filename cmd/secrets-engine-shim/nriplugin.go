@@ -21,12 +21,9 @@ import (
 
 const sePrefix = "se://"
 
-// Characters the runtime cannot set in a container's environment.
-const illegalEnvChars = `!@#$%^&*()-+=\{}[]|;:'",<>?/` + " "
-
 var (
 	errNotConfigured = errors.New("plugin not configured: cannot resolve se:// values")
-	errEnvName       = errors.New("invalid environment variable name")
+	errEnvName       = errors.New("environment variable name must not start with '-'")
 )
 
 type nriPlugin struct {
@@ -77,7 +74,8 @@ func (p *nriPlugin) CreateContainer(
 			continue
 		}
 
-		if strings.ContainsAny(kv.Key, illegalEnvChars) {
+		// NRI takes a leading dash as removal.
+		if strings.HasPrefix(kv.Key, "-") {
 			return nil, nil, fmt.Errorf("container %s: resolving %s: %w", ctr.GetName(), kv.Key, errEnvName)
 		}
 		if p.client == nil {
