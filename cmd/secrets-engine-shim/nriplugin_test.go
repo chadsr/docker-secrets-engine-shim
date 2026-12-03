@@ -3,10 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"net"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 	"github.com/containerd/nri/pkg/api"
@@ -78,15 +75,7 @@ func TestConfigure(t *testing.T) {
 }
 
 func TestDialDaemon(t *testing.T) {
-	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
-	srv := daemon.NewServer(socketPath, version, commit, date)
-	go func() { _ = srv.ListenAndServe() }()
-	t.Cleanup(func() { require.NoError(t, srv.Close()) })
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		conn, err := net.Dial("unix", socketPath)
-		require.NoError(c, err)
-		require.NoError(c, conn.Close())
-	}, 5*time.Second, 10*time.Millisecond)
+	_, socketPath := testDaemon(t)
 
 	uid := daemon.OwnUID()
 	client, err := seclient.New(seclient.WithDialContext(dialDaemon(uid, socketPath)))

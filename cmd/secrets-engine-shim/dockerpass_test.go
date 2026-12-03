@@ -36,6 +36,40 @@ func TestCheckDaemonPeer(t *testing.T) {
 	assert.NoError(t, checkDaemonPeer(context.Background(), missing, uid), "nobody listening is for the SDK to report")
 }
 
+// Every command that dials the daemon refuses a listener of another uid: a foreign one would learn secret names.
+func TestPassCommandsCheckPeer(t *testing.T) {
+	_, socketPath := testDaemon(t)
+	root := newPassRoot(socketPath, daemon.OwnUID()+1)
+	for _, name := range []string{"set", "get", "rm", "run"} {
+		cmd, _, err := root.Find([]string{name})
+		require.NoError(t, err)
+		cmd.SetContext(t.Context())
+		assert.ErrorIs(t, cmd.PreRunE(cmd, nil), daemon.ErrUntrustedPeer, name)
+	}
+
+	pm, err := pluginManagement(socketPath, daemon.OwnUID()+1)
+	require.NoError(t, err)
+	_, err = pm.ListPlugins(t.Context())
+	assert.ErrorIs(t, err, daemon.ErrUntrustedPeer)
+}
+
+// The plugins commands reach only this test's daemon: ls lists the pass plugin, and enable and disable are refused.
+func TestPluginsCommands(t *testing.T) {
+	_, socketPath := testDaemon(t)
+	root := newPassRoot(socketPath, daemon.OwnUID())
+	var out bytes.Buffer
+	root.SetOut(&out)
+
+	root.SetArgs([]string{"plugins", "ls"})
+	require.NoError(t, root.ExecuteContext(t.Context()))
+	for _, args := range [][]string{{"plugins", "enable", cmdDockerPass}, {"plugins", "disable", cmdDockerPass}} {
+		root.SetArgs(args)
+		err := root.ExecuteContext(t.Context())
+		assert.ErrorContains(t, err, "plugin not configurable", args[1])
+	}
+	assert.Equal(t, []string{cmdDockerPass, version, "RUN_STATUS_RUNNING", "**"}, strings.Fields(out.String()))
+}
+
 func TestExitCode(t *testing.T) {
 	assert.Equal(t, 125, exitCode(flagError{errors.New("unknown flag: --bogus")}))
 	assert.Equal(t, 3, exitCode(&commands.ExitCodeError{Code: 3}))
@@ -170,7 +204,7 @@ func passTestEnv(t *testing.T) (env []string, dockerConfig string) {
 }
 
 // TestDockerPassStoreCommands pins the output of the store-only commands.
-// Daemon-dependent commands are left out: they would reach the real daemon.
+// Daemon-dependent commands are left out: they would send the real daemon requests.
 func TestDockerPassStoreCommands(t *testing.T) {
 	env, dockerConfig := passTestEnv(t)
 	// Steps share one store and run in order.

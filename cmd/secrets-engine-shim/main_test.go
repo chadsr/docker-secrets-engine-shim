@@ -1,10 +1,12 @@
 package main
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -31,6 +33,24 @@ func TestMain(m *testing.M) {
 		return
 	}
 	os.Exit(m.Run())
+}
+
+// testDaemon serves a daemon with the pass plugin registered on a temp socket, and returns both.
+func testDaemon(t *testing.T) (*daemon.Server, string) {
+	t.Helper()
+	// The plugin's store reads the Docker config: point it at an empty one.
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
+	srv := daemon.NewServer(socketPath, version, commit, date)
+	registerPassPlugin(logrus.WithField("component", "test"), srv)
+	go func() { _ = srv.ListenAndServe() }()
+	t.Cleanup(func() { require.NoError(t, srv.Close()) })
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		conn, err := net.Dial("unix", socketPath)
+		require.NoError(c, err)
+		require.NoError(c, conn.Close())
+	}, 5*time.Second, 10*time.Millisecond)
+	return srv, socketPath
 }
 
 // Checked without running: a misnamed copy must not start a daemon.

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore"
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
@@ -57,6 +58,27 @@ func runDockerPass() {
 	}()
 	ctx = commands.WithStore(ctx, store)
 
+	// The SDK defaults to Docker Desktop's socket; ours is the daemon's abstract one.
+	root := newPassRoot(apiconfig.StandaloneSocketPath(), daemon.OwnUID())
+	root.SetArgs(args)
+	if err := root.ExecuteContext(ctx); err != nil {
+		var childErr *commands.ExitCodeError
+		if errors.As(err, &childErr) {
+			// A failed or interrupted run child has already printed its errors.
+			os.Exit(exitCode(err))
+		}
+		// An interrupt exits 128 + the signal, printing nothing.
+		if code := interrupted.Load(); code != 0 {
+			os.Exit(int(code))
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(exitCode(err))
+	}
+}
+
+// newPassRoot builds the `docker pass` commands, which trust the daemon at socketPath only when it runs as uid.
+// The abstract name can be bound by another user, so every command that dials it checks the listener first.
+func newPassRoot(socketPath string, uid uint32) *cobra.Command {
 	root := &cobra.Command{
 		Use:               "pass",
 		Short:             "Manage your local secrets",
@@ -80,22 +102,25 @@ func runDockerPass() {
 		}
 		return flagUsage(err, usage, c.CommandPath())
 	})
-	// The SDK defaults to Docker Desktop's socket; ours is the daemon's abstract one.
-	socketPath := apiconfig.StandaloneSocketPath()
 	socket := []commands.ClientOption{commands.WithSocketPath(socketPath)}
-	run := mustCommand(commands.RunCommand(socket...))
-	// run is the one command that trusts what the daemon sends.
-	run.PreRunE = func(cmd *cobra.Command, _ []string) error {
-		return checkDaemonPeer(cmd.Context(), socketPath, daemon.OwnUID())
-	}
-	root.AddCommand(
+	set, get, rm :=
 		mustCommand(commands.SetCommand(socket...)),
 		mustCommand(commands.GetCommand(socket...)),
+		mustCommand(commands.RmCommand(socket...))
+	run := mustCommand(commands.RunCommand(socket...))
+	for _, c := range []*cobra.Command{set, get, rm, run} {
+		c.PreRunE = func(cmd *cobra.Command, _ []string) error {
+			return checkDaemonPeer(cmd.Context(), socketPath, uid)
+		}
+	}
+	root.AddCommand(
+		set,
+		get,
 		commands.ListCommand(),
-		mustCommand(commands.RmCommand(socket...)),
+		rm,
 		run,
 		commands.VersionCommand(commands.VersionInfo{Version: version, Commit: commit}),
-		pluginsCommand(socketPath),
+		pluginsCommand(socketPath, uid),
 	)
 	// The SDK's help text describes its keychain, binary values, metadata and Docker Desktop: none apply here.
 	short := map[string]string{"get": "Get a secret", "ls": "List secrets", "rm": "Remove secrets"}
@@ -108,20 +133,7 @@ func runDockerPass() {
 			c.Short = s
 		}
 	}
-	root.SetArgs(args)
-	if err := root.ExecuteContext(ctx); err != nil {
-		var childErr *commands.ExitCodeError
-		if errors.As(err, &childErr) {
-			// A failed or interrupted run child has already printed its errors.
-			os.Exit(exitCode(err))
-		}
-		// An interrupt exits 128 + the signal, printing nothing.
-		if code := interrupted.Load(); code != 0 {
-			os.Exit(int(code))
-		}
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(exitCode(err))
-	}
+	return root
 }
 
 // dockerArgs consumes the docker CLI's global options ahead of `pass`; `--config` comes back as a directory for the
@@ -199,8 +211,13 @@ func flagUsage(err error, usage, path string) error {
 	return flagError{fmt.Errorf("%w\n\nUsage:  %s\n\nRun '%s --help' for more information", err, usage, path)}
 }
 
+// peerCheckTimeout keeps a daemon that stopped accepting from hanging commands that need none.
+const peerCheckTimeout = time.Second
+
 // checkDaemonPeer fails only on a foreign listener: an unreachable daemon is the SDK's error to report.
 func checkDaemonPeer(ctx context.Context, socketPath string, uid uint32) error {
+	ctx, cancel := context.WithTimeout(ctx, peerCheckTimeout)
+	defer cancel()
 	switch conn, err := daemon.DialPeer(uid)(ctx, "unix", socketPath); {
 	case errors.Is(err, daemon.ErrUntrustedPeer):
 		return err
@@ -218,36 +235,36 @@ func mustCommand(cmd *cobra.Command, err error) *cobra.Command {
 	return cmd
 }
 
-// pluginManagement returns the management client on the daemon's socket.
-func pluginManagement(socketPath string) (client.PluginManagement, error) {
-	c, err := client.New(client.WithSocketPath(socketPath))
+// pluginManagement returns the management client on the daemon's socket, trusted only when it runs as uid.
+func pluginManagement(socketPath string, uid uint32) (client.PluginManagement, error) {
+	c, err := client.New(client.WithDialContext(dialDaemon(uid, socketPath)))
 	if err != nil {
 		return nil, err
 	}
 	return client.PluginManagementFromClient(c)
 }
 
-func pluginsCommand(socketPath string) *cobra.Command {
+func pluginsCommand(socketPath string, uid uint32) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "plugins",
 		Short: "Manage secrets engine plugins.",
 	}
 	cmd.AddCommand(
-		pluginsListCommand(socketPath),
-		pluginsEnableCommand(socketPath),
-		pluginsDisableCommand(socketPath),
+		pluginsListCommand(socketPath, uid),
+		pluginsEnableCommand(socketPath, uid),
+		pluginsDisableCommand(socketPath, uid),
 	)
 	return cmd
 }
 
-func pluginsListCommand(socketPath string) *cobra.Command {
+func pluginsListCommand(socketPath string, uid uint32) *cobra.Command {
 	return &cobra.Command{
 		Use:     "ls",
 		Aliases: []string{"list"},
 		Short:   "List registered secrets engine plugins.",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			pm, err := pluginManagement(socketPath)
+			pm, err := pluginManagement(socketPath, uid)
 			if err != nil {
 				return err
 			}
@@ -270,13 +287,13 @@ func pluginsListCommand(socketPath string) *cobra.Command {
 	}
 }
 
-func pluginsEnableCommand(socketPath string) *cobra.Command {
+func pluginsEnableCommand(socketPath string, uid uint32) *cobra.Command {
 	return &cobra.Command{
 		Use:   "enable <name>",
 		Short: "Enable a secrets engine plugin.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pm, err := pluginManagement(socketPath)
+			pm, err := pluginManagement(socketPath, uid)
 			if err != nil {
 				return err
 			}
@@ -289,13 +306,13 @@ func pluginsEnableCommand(socketPath string) *cobra.Command {
 	}
 }
 
-func pluginsDisableCommand(socketPath string) *cobra.Command {
+func pluginsDisableCommand(socketPath string, uid uint32) *cobra.Command {
 	return &cobra.Command{
 		Use:   "disable <name>",
 		Short: "Disable a secrets engine plugin.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			pm, err := pluginManagement(socketPath)
+			pm, err := pluginManagement(socketPath, uid)
 			if err != nil {
 				return err
 			}
