@@ -93,7 +93,10 @@ docker pass ls                    list secrets
 docker pass rm NAME...            remove secrets
 docker pass run -- CMD [ARGS...]  run CMD with the se:// references in its environment resolved
 docker pass version               show version information
+docker pass plugins ls            list the plugins the daemon serves
 ```
+
+`docker pass plugins enable|disable` always fails: `docker pass` is built into the daemon and cannot be switched off.
 
 ## How it works
 
@@ -117,6 +120,9 @@ Only processes running as you or root can ask the daemon to resolve them.
 - No secret metadata: `docker pass set --metadata` fails
 - Containers with `se://` fail to start while the daemon is down or the NRI drop-in is invalid
 - Of several matching secrets, `run` and containers get the one with the lowest ID
+- Secrets go through the credential helper named by `credsStore`; the official engine uses the system keychain
+  (Secret Service on Linux)
+- Secret values must be valid UTF-8 without NUL bytes: no raw binary values
 
 ## Development
 
