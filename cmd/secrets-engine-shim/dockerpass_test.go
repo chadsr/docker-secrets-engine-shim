@@ -248,8 +248,11 @@ func TestDockerPassStoreCommands(t *testing.T) {
 		// The docker CLI forwards its own options ahead of `pass`.
 		{
 			name: "docker options before pass",
-			args: []string{"--config=" + dockerConfig, "-D", "-l", "debug", "-c", "x", "-H", "tcp://x", "--tls", "pass", "ls"},
-			rc:   0, out: "a\nlocalhost:5000/x\np1\np2\np5\n",
+			args: []string{
+				"--config=" + dockerConfig, "-D", "-l", "debug", "-c", "x", "-H", "tcp://x", "--tls", "--tlsverify",
+				"--tlscacert", "ca.pem", "--tlscert", "cert.pem", "--tlskey", "key.pem", "pass", "ls",
+			},
+			rc: 0, out: "a\nlocalhost:5000/x\np1\np2\np5\n",
 		},
 		{
 			name: "unknown docker option", args: []string{"--bogus", "ls"}, rc: 125,
