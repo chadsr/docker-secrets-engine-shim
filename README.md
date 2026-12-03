@@ -32,6 +32,10 @@ sudo install -Dm644 LICENSE /usr/share/licenses/docker-secrets-engine-shim/LICEN
 mkdir -p ~/.docker/cli-plugins
 ln -sf /usr/bin/docker-secrets-engine-shim ~/.docker/cli-plugins/docker-pass
 
+# the daemon, as a user service
+install -Dm644 packaging/systemd/user/docker-secrets-engine-shim.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now docker-secrets-engine-shim
+
 # the dockerd plugin is found via nri-opts.plugin-path in daemon.json
 sudo install -d /usr/lib/docker/nri-plugins
 sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/lib/docker/nri-plugins/10-secrets-engine
@@ -62,7 +66,7 @@ sudo dockerd --validate --config-file=/etc/docker/daemon.json
 sudo systemctl restart docker   # stops the running containers
 sudo rm -f /usr/bin/docker-secrets-engine-shim /usr/share/licenses/docker-secrets-engine-shim/LICENSE
 rm -f ~/.docker/cli-plugins/docker-pass
-rm -rf ~/.cache/docker-secrets-engine
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}"/docker-secrets-engine
 ```
 
 ## Usage
