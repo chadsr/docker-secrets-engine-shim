@@ -3,10 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 	"github.com/containerd/nri/pkg/api"
@@ -49,30 +46,38 @@ func TestStandaloneSocketPath(t *testing.T) {
 
 // The plugin computes the socket path itself; it must stay equal to the SDK's, which the daemon binds.
 func TestStandaloneSocketPathMatchesSDK(t *testing.T) {
-	assert.Equal(t, seapi.StandaloneSocketPath(), standaloneSocketPath(uint32(os.Getuid())))
+	assert.Equal(t, seapi.StandaloneSocketPath(), standaloneSocketPath(daemon.OwnUID()))
 }
 
-// Configure must build the client: an error here makes dockerd run without the plugin.
+// Configure never fails: an unusable config leaves the plugin registered but unconfigured.
 func TestConfigure(t *testing.T) {
-	p := &nriPlugin{}
+	t.Run("uid from the config", func(t *testing.T) {
+		p := &nriPlugin{}
+		// Configure never dials, so any uid works.
+		_, err := p.Configure(t.Context(), "uid: 1000", "docker", "1.0")
+		require.NoError(t, err)
+		assert.NotNil(t, p.client)
+	})
 
-	// Configure never dials, so any uid works; the conf file must not decide.
-	_, err := p.Configure(t.Context(), "uid: 1000", "docker", "1.0")
-	require.NoError(t, err)
-	assert.NotNil(t, p.client)
+	t.Run("no uid is the plugin's own", func(t *testing.T) {
+		p := &nriPlugin{}
+		_, err := p.Configure(t.Context(), "{}", "docker", "1.0")
+		require.NoError(t, err)
+		assert.NotNil(t, p.client)
+	})
+
+	t.Run("unusable config stays registered", func(t *testing.T) {
+		p := &nriPlugin{}
+		_, err := p.Configure(t.Context(), "uid: \"1000\"", "docker", "1.0")
+		require.NoError(t, err)
+		assert.Nil(t, p.client)
+	})
 }
 
 func TestDialDaemon(t *testing.T) {
-	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
-	srv := daemon.NewServer(socketPath, engineName, version, commit, date)
-	go srv.ListenAndServe()
-	t.Cleanup(func() { srv.Close() })
-	require.Eventually(t, func() bool {
-		_, err := os.Stat(socketPath)
-		return err == nil
-	}, 5*time.Second, 10*time.Millisecond)
+	_, socketPath := testDaemon(t)
 
-	uid := uint32(os.Getuid())
+	uid := daemon.OwnUID()
 	client, err := seclient.New(seclient.WithDialContext(dialDaemon(uid, socketPath)))
 	require.NoError(t, err)
 	v, err := client.Version(t.Context())
@@ -86,55 +91,46 @@ func TestDialDaemon(t *testing.T) {
 	assert.ErrorIs(t, err, daemon.ErrUntrustedPeer)
 }
 
-func TestUIDFromConfigString(t *testing.T) {
+// The drop-in file is YAML: its parser decides what a uid is.
+func TestConfigUID(t *testing.T) {
 	tests := []struct {
-		name string
-		in   string
-		want uint32
+		name    string
+		in      string
+		want    uint32
+		wantErr bool
 	}{
-		{"valid", "uid: 1000\n", 1000},
-		{"no space", "uid:1000", 1000},
-		{"extra whitespace", "  uid  :  1000  \n", 1000},
-		{"among other lines", "# comment\nuid: 4242\nother: x\n", 4242},
-		{"first match wins", "uid: 1\nuid: 2\n", 1},
-		{"missing key", "user: 1000\n", 0},
-		{"invalid number", "uid: abc\n", 0},
-		{"zero", "uid: 0\n", 0},
-		{"negative", "uid: -1\n", 0},
-		{"too large", "uid: 4294967296\n", 0},
-		{"no colon", "uid 1000\n", 0},
-		{"empty", "", 0},
+		{"uid", "uid: 1000\n", 1000, false},
+		{"comment", "uid: 1000 # the user\n", 1000, false},
+		{"hex", "uid: 0x3e8\n", 1000, false},
+		{"value on the next line", "uid:\n  1000\n", 1000, false},
+		{"other keys", "# comment\nuid: 4242\nother: x\n", 0, true},
+		{"zero is root", "uid: 0\n", 0, false},
+		{"no uid is the plugin's own", "{}\n", daemon.OwnUID(), false},
+		{"no value is the plugin's own", "uid:\n", daemon.OwnUID(), false},
+		{"empty is the plugin's own", "", daemon.OwnUID(), false},
+		{"blank is the plugin's own", " \n", daemon.OwnUID(), false},
+		{"comment only", "# nothing\n", daemon.OwnUID(), false},
+		{"no space after the colon", "uid:1000", 0, true},
+		{"quoted", "uid: \"1000\"\n", 0, true},
+		{"integral float", "uid: 1000.0\n", 1000, false},
+		{"infinite", "uid: .inf\n", 0, true},
+		{"duplicate keys", "uid: 1\nuid: 2\n", 0, true},
+		{"not a number", "uid: abc\n", 0, true},
+		{"negative", "uid: -1\n", 0, true},
+		{"too large", "uid: 4294967296\n", 0, true},
+		{"not a mapping", "- uid: 1000\n", 0, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, uidFromConfigString(tt.in))
+			uid, err := configUID(tt.in)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, uid)
 		})
 	}
-}
-
-func TestResolveUID(t *testing.T) {
-	conf := filepath.Join(t.TempDir(), "10-secrets-engine.conf")
-	require.NoError(t, os.WriteFile(conf, []byte("uid: 4242\n"), 0o644))
-	own := uint32(os.Getuid())
-
-	t.Run("cfg takes precedence over file", func(t *testing.T) {
-		assert.Equal(t, uint32(1000), resolveUID("uid: 1000", conf))
-	})
-
-	t.Run("falls back to file", func(t *testing.T) {
-		assert.Equal(t, uint32(4242), resolveUID("", conf))
-	})
-
-	// Without a uid the daemon is the plugin's own user.
-	t.Run("missing file falls back to own uid", func(t *testing.T) {
-		assert.Equal(t, own, resolveUID("", filepath.Join(t.TempDir(), "absent.conf")))
-	})
-
-	t.Run("no valid uid falls back to own uid", func(t *testing.T) {
-		bad := filepath.Join(t.TempDir(), "bad.conf")
-		require.NoError(t, os.WriteFile(bad, []byte("uid: abc\n"), 0o644))
-		assert.Equal(t, own, resolveUID("", bad))
-	})
 }
 
 func TestResolve(t *testing.T) {
@@ -226,10 +222,28 @@ func TestCreateContainer(t *testing.T) {
 		assert.Empty(t, adj.Env)
 	})
 
-	t.Run("nil client skips resolution", func(t *testing.T) {
+	t.Run("unconfigured plugin fails closed", func(t *testing.T) {
 		p := &nriPlugin{}
-		adj := create(t, p, []string{"TOKEN=se://db/pass"})
+		_, _, err := p.CreateContainer(t.Context(), nil, &api.Container{Name: "test", Env: []string{"TOKEN=se://db/pass"}})
+		assert.ErrorIs(t, err, errNotConfigured)
+	})
+
+	t.Run("unconfigured plugin leaves plain env alone", func(t *testing.T) {
+		p := &nriPlugin{}
+		adj := create(t, p, []string{"C=plain", "X=pre se://a"})
 		assert.Empty(t, adj.Env)
+	})
+
+	t.Run("variable name the runtime cannot set fails closed", func(t *testing.T) {
+		p := &nriPlugin{client: resolvingClient(map[string]string{"a": "1"})}
+		for _, key := range []string{"FOO-BAR", "A(1)", "A B"} {
+			_, _, err := p.CreateContainer(t.Context(), nil, &api.Container{Name: "test", Env: []string{key + "=se://a"}})
+			assert.ErrorIs(t, err, errEnvName)
+		}
+		// A dot is allowed.
+		adj := create(t, p, []string{"A.B=se://a"})
+		added, _ := adjustments(t, adj)
+		assert.Equal(t, map[string]string{"A.B": "1"}, added)
 	})
 
 	t.Run("resolution error fails container creation", func(t *testing.T) {

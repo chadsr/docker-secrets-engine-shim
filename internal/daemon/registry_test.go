@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"net/http"
 	"testing"
 
 	"github.com/docker/secrets-engine/secrets"
@@ -13,7 +12,7 @@ func TestRegistry_Register(t *testing.T) {
 	r := NewRegistry()
 	pattern := secrets.MustParsePattern("**")
 
-	r.Register("test-plugin", "v1.0.0", pattern, &http.Client{})
+	r.Register("test-plugin", "v1.0.0", pattern, &mockPluginResolver{})
 
 	plugins := r.List()
 	require.Len(t, plugins, 1)
@@ -21,36 +20,25 @@ func TestRegistry_Register(t *testing.T) {
 	assert.Equal(t, "v1.0.0", plugins[0].Version)
 }
 
-func TestRegistry_Unregister(t *testing.T) {
-	r := NewRegistry()
-	r.Register("test-plugin", "v1.0.0", secrets.MustParsePattern("**"), &http.Client{})
-
-	r.Unregister("test-plugin")
-	assert.Empty(t, r.List())
-
-	r.Unregister("absent")
-	assert.Empty(t, r.List())
-}
-
-func TestRegistry_Register_duplicate_replaces_client(t *testing.T) {
+func TestRegistry_Register_duplicate_replaces_handler(t *testing.T) {
 	r := NewRegistry()
 	pattern := secrets.MustParsePattern("**")
 
-	r.Register("test-plugin", "v1.0.0", pattern, &http.Client{})
+	r.Register("test-plugin", "v1.0.0", pattern, &mockPluginResolver{})
 
-	newClient := &http.Client{}
-	r.Register("test-plugin", "v1.1.0", pattern, newClient)
+	newHandler := &mockPluginResolver{}
+	r.Register("test-plugin", "v1.1.0", pattern, newHandler)
 
 	plugins := r.List()
 	require.Len(t, plugins, 1)
-	assert.Equal(t, newClient, plugins[0].Client)
+	assert.Same(t, newHandler, plugins[0].Handler)
 	assert.Equal(t, "v1.1.0", plugins[0].Version)
 }
 
 func TestRegistry_FindForPattern(t *testing.T) {
 	r := NewRegistry()
 
-	r.Register("my-plugin", "v1.0.0", secrets.MustParsePattern("docker/**"), &http.Client{})
+	r.Register("my-plugin", "v1.0.0", secrets.MustParsePattern("docker/**"), &mockPluginResolver{})
 
 	entry, ok := r.FindForPattern(secrets.MustParsePattern("docker/auth/token"))
 	assert.True(t, ok)

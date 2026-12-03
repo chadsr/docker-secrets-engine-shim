@@ -1,11 +1,11 @@
+// Package daemon serves the secrets engine daemon API over local sockets.
 package daemon
 
 import (
 	"context"
-	"io"
 	"net"
 	"net/http"
-	"sync"
+	"time"
 
 	"github.com/sirupsen/logrus"
 
@@ -13,9 +13,9 @@ import (
 	pluginsv1rpc "github.com/docker/secrets-engine/plugin/api/plugins/v1/pluginsv1rpc"
 	resolver "github.com/docker/secrets-engine/plugin/api/resolver"
 	resolverv1rpc "github.com/docker/secrets-engine/plugin/api/resolver/v1/resolverv1rpc"
-	"github.com/docker/secrets-engine/plugin/ipc"
 )
 
+// Server serves the daemon API on a unix socket.
 type Server struct {
 	socketPath string
 	Registry   *Registry
@@ -26,7 +26,8 @@ type Server struct {
 	server     *http.Server
 }
 
-func NewServer(socketPath, engineName, version, commitHash, date string) *Server {
+// NewServer returns a Server for socketPath.
+func NewServer(socketPath, version, commitHash, date string) *Server {
 	logger := logrus.WithField("component", "daemon")
 	s := &Server{
 		socketPath: socketPath,
@@ -48,10 +49,6 @@ func NewServer(socketPath, engineName, version, commitHash, date string) *Server
 		&VersionService{Version: version, CommitHash: commitHash, Date: date},
 	))
 
-	mux.Handle(pluginsv1rpc.NewRegisterServiceHandler(
-		&RegistrationService{Registry: s.Registry, EngineName: engineName, Version: version},
-	))
-
 	mux.Handle(resolverv1rpc.NewResolverServiceHandler(
 		&DaemonResolver{Registry: s.Registry, Logger: logger},
 	))
@@ -65,21 +62,8 @@ func NewServer(socketPath, engineName, version, commitHash, date string) *Server
 		&ManagementService{Registry: s.Registry},
 	))
 
-	hijackPath, hijackHandler := ipc.NewHijackAcceptor(logger, func(ctx context.Context, conn io.ReadWriteCloser) {
-		ref := &PluginClientRef{}
-		closer, client, err := ipc.NewServerIPC(logger, conn, TagPluginClient(mux, ref), nil)
-		if err != nil {
-			logger.WithError(err).Error("hijack IPC setup error")
-			return
-		}
-		ref.Set(client)
-
-		<-ctx.Done()
-		closer.Close()
-	})
-	mux.Handle(hijackPath, hijackHandler)
-
-	s.server = &http.Server{Handler: mux}
+	// A peer that never finishes its headers must not hold a connection.
+	s.server = &http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second}
 	return s
 }
 
@@ -88,10 +72,12 @@ func (s *Server) Listen() (net.Listener, error) {
 	return ListenUnix(s.socketPath)
 }
 
+// Serve serves l; only peers with the daemon's uid or root get through.
 func (s *Server) Serve(l net.Listener) error {
 	return s.server.Serve(NewPeerCredListener(l))
 }
 
+// ListenAndServe binds the socket and calls Serve.
 func (s *Server) ListenAndServe() error {
 	l, err := s.Listen()
 	if err != nil {
@@ -100,35 +86,12 @@ func (s *Server) ListenAndServe() error {
 	return s.Serve(l)
 }
 
+// Shutdown stops accepting and lets running requests finish or ctx expire.
+func (s *Server) Shutdown(ctx context.Context) error {
+	return s.server.Shutdown(ctx)
+}
+
+// Close closes the listeners and active connections immediately.
 func (s *Server) Close() error {
 	return s.server.Close()
-}
-
-func (s *Server) Mux() http.Handler {
-	return s.server.Handler
-}
-
-// PluginClientRef is the http.Client reaching a plugin over its IPC connection.
-type PluginClientRef struct {
-	mu sync.RWMutex
-	c  *http.Client
-}
-
-func (r *PluginClientRef) Set(c *http.Client) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.c = c
-}
-
-func (r *PluginClientRef) Get() *http.Client {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.c
-}
-
-// TagPluginClient returns a handler that tags every request with ref.
-func TagPluginClient(h http.Handler, ref *PluginClientRef) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), pluginClientKey{}, ref)))
-	})
 }

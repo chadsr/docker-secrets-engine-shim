@@ -10,9 +10,10 @@ Secrets are referenced as `se://NAME`, which keeps secret literals out of Compos
 
 ## Prerequisites
 
-- Linux with Docker Engine 29.2+
+- Linux with Docker Engine 29.2+ in rootful mode
 - A credential helper from [docker-credential-helpers](https://github.com/docker/docker-credential-helpers),
-  set as `credsStore` in `~/.docker/config.json` as for `docker login`: `pass` (works headless) or `secretservice`
+  set as `credsStore` in `~/.docker/config.json` as for `docker login`: `pass`
+  (works headless with a passphrase-less GPG key) or `secretservice`
 
 ## Install
 
@@ -27,9 +28,13 @@ Or from source (Go, version in `go.mod`):
 ```bash
 make all
 sudo install -Dm755 dist/docker-secrets-engine-shim /usr/bin/docker-secrets-engine-shim
-sudo ln -sf docker-secrets-engine-shim /usr/bin/docker-pass
+sudo install -Dm644 LICENSE /usr/share/licenses/docker-secrets-engine-shim/LICENSE
 mkdir -p ~/.docker/cli-plugins
 ln -sf /usr/bin/docker-secrets-engine-shim ~/.docker/cli-plugins/docker-pass
+
+# the daemon, as a user service
+install -Dm644 packaging/systemd/user/docker-secrets-engine-shim.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now docker-secrets-engine-shim
 
 # the dockerd plugin is found via nri-opts.plugin-path in daemon.json
 sudo install -d /usr/lib/docker/nri-plugins
@@ -38,12 +43,30 @@ sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/lib/docker/nri-plugins/10-s
 
 ### Enable se:// resolution in containers
 
-Merge `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}` into `/etc/docker/daemon.json`:
+Add `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}` to `/etc/docker/daemon.json` by hand
+(create the file if missing, back it up if not), then:
 
 ```bash
 sudo install -d /etc/docker/nri/conf.d
-echo "uid: $(id -u)" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf   # secrets come from this user's store
-sudo systemctl restart docker
+# The uid selects the store, and 0 is root's: run this from your own shell, not a root shell.
+echo "uid: ${SUDO_UID:-$(id -u)}" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf
+sudo dockerd --validate --config-file=/etc/docker/daemon.json
+sudo systemctl restart docker   # stops the running containers
+```
+
+### Uninstall
+
+Remove `nri-opts` from `/etc/docker/daemon.json`, then:
+
+```bash
+systemctl --user disable --now docker-secrets-engine-shim   # only when it runs as a user service
+rm -f ~/.config/systemd/user/docker-secrets-engine-shim.service && systemctl --user daemon-reload
+sudo rm -f /etc/docker/nri/conf.d/10-secrets-engine.conf /usr/lib/docker/nri-plugins/10-secrets-engine
+sudo dockerd --validate --config-file=/etc/docker/daemon.json
+sudo systemctl restart docker   # stops the running containers
+sudo rm -f /usr/bin/docker-secrets-engine-shim /usr/share/licenses/docker-secrets-engine-shim/LICENSE
+rm -f ~/.docker/cli-plugins/docker-pass
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}"/docker-secrets-engine
 ```
 
 ## Usage
@@ -74,38 +97,31 @@ docker pass version               show version information
 
 ## How it works
 
-One binary, three entry points, chosen by its file name:
+One binary serves three roles, chosen by its file name:
 
-| Entry point | Role |
+| File name | Role |
 |---|---|
-| `docker-secrets-engine-shim` | Daemon, run as a user service |
-| `docker-pass` | Docker CLI plugin |
-| `10-secrets-engine` | dockerd NRI plugin |
-
-The daemon also listens on `$XDG_CACHE_HOME/docker-secrets-engine/engine.sock`, where Docker MCP connects.
+| `docker-secrets-engine-shim` | The daemon, which resolves `se://` references. Run it as a user service. |
+| `docker-pass` | The `docker pass` CLI plugin. |
+| `10-secrets-engine` | The dockerd plugin that resolves `se://` in container environments. |
 
 ## Security
 
-Secrets live in your credential helper store under `docker-pass://` keys,
-apart from the `docker login` credentials there.
-
-> [!IMPORTANT]
-> Access is per user, not per container: any process running as you or root can resolve any of your secrets.
+Secrets stay in the credential helper you already use for `docker login`.
+Only processes running as you or root can ask the daemon to resolve them.
 
 ## Differences from the official engine
 
 - Linux Docker Engine only (for now)
-- Trusts the daemon by peer UID, not by binary signature
-- Stores secrets via credential helpers, with the same limits as `docker login`: about 64 KiB of UTF-8 without NUL;
-  `pass` also trims trailing newlines
-- Single user per host (the official Docker CE support has the same limitation)
-- No plugins beyond `docker pass` (`docker-auth`, 1Password, CI secrets) and no signed packages
+- No plugins beyond `docker pass` (`docker-auth`, 1Password, CI secrets)
 - No secret metadata: `docker pass set --metadata` fails
-- Containers with `se://` fail to start while the daemon is down
+- Containers with `se://` fail to start while the daemon is down or the NRI drop-in is invalid
+- Of several matching secrets, `run` and containers get the one with the lowest ID
 
 ## Development
 
 ```bash
 make test              # unit tests
 make test-integration  # real pass and secretservice backends; needs pass, gpg, gnome-keyring, dbus and libsecret headers
+hk check --all         # lint and format checks; needs the libsecret headers too
 ```

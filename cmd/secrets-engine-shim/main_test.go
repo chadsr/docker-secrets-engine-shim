@@ -1,12 +1,10 @@
 package main
 
 import (
+	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
-	"syscall"
 	"testing"
 	"time"
 
@@ -16,15 +14,14 @@ import (
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
+	resolverv1 "github.com/docker/secrets-engine/client/api/resolver/v1"
+	rpc "github.com/docker/secrets-engine/plugin/rpc"
 )
 
-// Re-exec'd children are this binary, told apart by argv[0].
+// Child processes are this binary, told apart by argv[0].
 const (
 	testDockerPass = "docker-pass"            // argv[0] when re-exec'd as the CLI, see dockerpass_test.go
 	testFakeHelper = "docker-credential-fake" // argv[0] when symlinked on PATH as the fake credential helper
-
-	// testPluginLifetimeMS makes a re-exec'd plugin exit after that long, see TestPluginExitIsReported.
-	testPluginLifetimeMS = "TEST_PLUGIN_LIFETIME_MS"
 )
 
 func TestMain(m *testing.M) {
@@ -32,22 +29,34 @@ func TestMain(m *testing.M) {
 	case testFakeHelper:
 		os.Exit(fakehelper.Run())
 	case testDockerPass:
-		if ms, _ := strconv.Atoi(os.Getenv(testPluginLifetimeMS)); ms > 0 {
-			go func() {
-				time.Sleep(time.Duration(ms) * time.Millisecond)
-				os.Exit(1)
-			}()
-		}
 		runDockerPass()
 		return
 	}
 	os.Exit(m.Run())
 }
 
+// testDaemon serves a daemon with the pass plugin registered on a temp socket, and returns both.
+func testDaemon(t *testing.T) (*daemon.Server, string) {
+	t.Helper()
+	// The plugin's store reads the Docker config: point it at an empty one.
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
+	srv := daemon.NewServer(socketPath, version, commit, date)
+	registerPassPlugin(logrus.WithField("component", "test"), srv)
+	go func() { _ = srv.ListenAndServe() }()
+	t.Cleanup(func() { require.NoError(t, srv.Close()) })
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		conn, err := net.Dial("unix", socketPath)
+		require.NoError(c, err)
+		require.NoError(c, conn.Close())
+	}, 5*time.Second, 10*time.Millisecond)
+	return srv, socketPath
+}
+
 // Checked without running: a misnamed copy must not start a daemon.
 func TestDispatch(t *testing.T) {
 	for name, want := range map[string]func(){
-		"docker-pass": runDockerPass, "pass": runDockerPass,
+		"docker-pass": runDockerPass, "pass": runDockerPass, "docker-pass.bak": runDockerPass,
 		"10-secrets-engine": runNRIPlugin, "docker-secrets-engine-shim": runDaemon,
 	} {
 		assert.Equal(t, reflect.ValueOf(want).Pointer(), reflect.ValueOf(dispatch(name)).Pointer(), name)
@@ -55,61 +64,25 @@ func TestDispatch(t *testing.T) {
 	assert.Nil(t, dispatch("bogus-name"))
 }
 
-// startTestPlugin launches the plugin against a throwaway daemon and waits for its registration.
-func startTestPlugin(t *testing.T) (*daemon.Server, *exec.Cmd, <-chan error) {
-	t.Helper()
-	// The child reads the Docker config: point it at an empty one.
+// The built-in plugin is registered in-process, so it answers from the first request on.
+func TestRegisterPassPlugin(t *testing.T) {
+	// The store reads the Docker config: point it at an empty one.
 	t.Setenv("DOCKER_CONFIG", t.TempDir())
-	socketPath := filepath.Join(t.TempDir(), "test.sock")
-	srv := daemon.NewServer(socketPath, engineName, version, commit, date)
-	go srv.ListenAndServe()
-	t.Cleanup(func() { srv.Close() })
-	require.Eventually(t, func() bool {
-		_, err := os.Stat(socketPath)
-		return err == nil
-	}, 5*time.Second, 10*time.Millisecond)
+	srv := daemon.NewServer(filepath.Join(t.TempDir(), "test.sock"), version, commit, date)
+	registerPassPlugin(logrus.WithField("component", "test"), srv)
 
-	plugin, ended, err := startPlugin(logrus.WithField("component", "test"), srv)
-	require.NoError(t, err)
-	require.Eventually(t, func() bool {
-		for _, p := range srv.Registry.List() {
-			if p.Name == cmdDockerPass && p.Client != nil && p.Version != "" {
-				return true
-			}
-		}
-		return false
-	}, 15*time.Second, 50*time.Millisecond, "plugin did not register with the daemon")
-	return srv, plugin, ended
-}
+	entries := srv.Registry.List()
+	require.Len(t, entries, 1)
+	assert.Equal(t, cmdDockerPass, entries[0].Name)
+	assert.Equal(t, version, entries[0].Version)
+	assert.Equal(t, "**", entries[0].Pattern.String())
 
-// Exercises the launch wiring an SDK upgrade can silently break:
-// fd passing, PluginConfigFromEngine, yamux registration.
-func TestStartPluginHandshake(t *testing.T) {
-	startTestPlugin(t)
-}
-
-// A dead plugin is reported, so the daemon exits instead of answering not-found.
-func TestPluginExitIsReported(t *testing.T) {
-	t.Setenv(testPluginLifetimeMS, "2000")
-	_, _, ended := startTestPlugin(t)
-
-	select {
-	case err := <-ended:
-		require.EqualError(t, err, "docker-pass plugin stopped")
-	case <-time.After(15 * time.Second):
-		t.Fatal("plugin exit was not reported")
-	}
-}
-
-// The plugin has no signal handler, so a stop kills it by signal: that end is a clean stop.
-func TestPluginSignaledIsAStop(t *testing.T) {
-	_, plugin, ended := startTestPlugin(t)
-	require.NoError(t, plugin.Process.Signal(syscall.SIGTERM))
-
-	select {
-	case err := <-ended:
-		assert.NoError(t, err)
-	case <-time.After(15 * time.Second):
-		t.Fatal("plugin exit was not reported")
-	}
+	// Without a credential helper the store's own error surfaces, never "no plugin registered".
+	resolver := &daemon.DaemonResolver{Registry: srv.Registry, Logger: logrus.WithField("component", "test")}
+	req := &resolverv1.GetSecretsRequest{}
+	req.SetPattern("x")
+	_, err := resolver.GetSecrets(t.Context(), req)
+	require.Error(t, err)
+	assert.Equal(t, rpc.CodeInternal, rpc.CodeOf(err))
+	assert.Contains(t, err.Error(), "no credential helper configured")
 }

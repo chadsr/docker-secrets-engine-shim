@@ -2,29 +2,31 @@ package main
 
 import (
 	"context"
-	"flag"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/containerd/nri/pkg/api"
 	"github.com/containerd/nri/pkg/stub"
 	"github.com/sirupsen/logrus"
+	yaml "go.yaml.in/yaml/v3"
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 	seclient "github.com/docker/secrets-engine/client"
 	"github.com/docker/secrets-engine/secrets"
 )
 
-const (
-	sePrefix    = "se://"
-	nriConfFile = "/etc/docker/nri/conf.d/" + cmdNRIPlugin + ".conf"
+const sePrefix = "se://"
 
-	// nriResolveTimeout is slightly above the daemon's 30s plugin deadline so the daemon's error surfaces.
-	nriResolveTimeout = 35 * time.Second
+// Characters the runtime cannot set in a container's environment.
+const illegalEnvChars = `!@#$%^&*()-+=\{}[]|;:'",<>?/` + " "
+
+var (
+	errNotConfigured = errors.New("plugin not configured: cannot resolve se:// values")
+	errEnvName       = errors.New("invalid environment variable name")
 )
 
 type nriPlugin struct {
@@ -35,15 +37,21 @@ type nriPlugin struct {
 func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (stub.EventMask, error) {
 	logrus.Infof("connected to %s/%s", runtime, version)
 
-	uid := resolveUID(cfg, nriConfFile)
+	// The runtime drops a plugin whose Configure fails, and se:// values would then pass as literals:
+	// stay registered and fail closed per container instead.
+	uid, err := configUID(cfg)
+	if err != nil {
+		logrus.Errorf("invalid NRI plugin config: %v", err)
+		p.client = nil
+		return 0, nil
+	}
 
 	socketPath := standaloneSocketPath(uid)
-	client, err := seclient.New(
-		seclient.WithDialContext(dialDaemon(uid, socketPath)),
-		seclient.WithTimeout(nriResolveTimeout),
-	)
+	client, err := seclient.New(seclient.WithDialContext(dialDaemon(uid, socketPath)))
 	if err != nil {
-		return 0, fmt.Errorf("creating secrets engine client: %w", err)
+		logrus.Errorf("creating secrets engine client: %v", err)
+		p.client = nil
+		return 0, nil
 	}
 	p.client = client
 
@@ -51,7 +59,7 @@ func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (
 	return 0, nil
 }
 
-// The client dials its base URL's address, so the socket path and the peer check ride in the dialer.
+// dialDaemon sees only the base URL's host, so the path and the peer check ride in the closure.
 func dialDaemon(uid uint32, socketPath string) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return daemon.DialPeer(uid)(ctx, "unix", socketPath)
@@ -63,10 +71,6 @@ func (p *nriPlugin) CreateContainer(
 ) (*api.ContainerAdjustment, []*api.ContainerUpdate, error) {
 	adjustment := &api.ContainerAdjustment{}
 
-	if p.client == nil {
-		return adjustment, nil, nil
-	}
-
 	for _, env := range ctr.GetEnv() {
 		key, val, ok := strings.Cut(env, "=")
 		if !ok {
@@ -75,6 +79,13 @@ func (p *nriPlugin) CreateContainer(
 		name, found := strings.CutPrefix(val, sePrefix)
 		if !found {
 			continue
+		}
+
+		if strings.ContainsAny(key, illegalEnvChars) {
+			return nil, nil, fmt.Errorf("container %s: resolving %s: %w", ctr.GetName(), key, errEnvName)
+		}
+		if p.client == nil {
+			return nil, nil, fmt.Errorf("container %s: %w", ctr.GetName(), errNotConfigured)
 		}
 
 		resolved, err := p.resolve(ctx, name)
@@ -98,6 +109,7 @@ func (p *nriPlugin) resolve(ctx context.Context, name string) (string, error) {
 		return "", fmt.Errorf("invalid se://%s: %w", name, err)
 	}
 
+	// The runtime's request deadline bounds this call: a stuck daemon fails at that deadline.
 	envelopes, err := p.client.GetSecrets(ctx, pattern)
 	if err != nil {
 		return "", fmt.Errorf("resolving se://%s: %w", name, err)
@@ -119,61 +131,34 @@ func standaloneSocketPath(uid uint32) string {
 	return fmt.Sprintf("@docker-secrets-engine/%d/daemon.sock", uid)
 }
 
-// resolveUID is the uid in the NRI config or conf file, else the plugin's own: rootless dockerd needs no file.
-func resolveUID(cfgStr, confFile string) uint32 {
-	data, _ := os.ReadFile(confFile)
-	for _, s := range []string{cfgStr, string(data)} {
-		if uid := uidFromConfigString(s); uid > 0 {
-			return uid
-		}
+// configUID returns the uid whose daemon resolves se:// values: its own when none is given; other keys are errors.
+func configUID(cfg string) (uint32, error) {
+	if strings.TrimSpace(cfg) == "" {
+		return daemon.OwnUID(), nil
 	}
-	uid := uint32(os.Getuid())
-	logrus.Warnf("no uid in the NRI config or %s; using own uid %d", confFile, uid)
-	return uid
-}
-
-func uidFromConfigString(s string) uint32 {
-	for _, line := range strings.Split(s, "\n") {
-		k, v, ok := strings.Cut(line, ":")
-		if !ok || strings.TrimSpace(k) != "uid" {
-			continue
-		}
-		uid, err := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
-		if err == nil && uid > 0 {
-			return uint32(uid)
-		}
+	var c struct {
+		UID *uint32 `yaml:"uid"`
 	}
-	return 0
+	dec := yaml.NewDecoder(strings.NewReader(cfg))
+	dec.KnownFields(true)
+	// io.EOF: the file holds only comments, which is no config at all.
+	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
+		return 0, fmt.Errorf("parse NRI plugin config: %w", err)
+	}
+	if c.UID == nil {
+		return daemon.OwnUID(), nil
+	}
+	return *c.UID, nil
 }
 
 func runNRIPlugin() {
 	logrus.Infof("%s NRI plugin %s (%s)", engineName, version, commit)
-
-	var (
-		name   string
-		idx    string
-		socket string
-	)
-
-	flag.StringVar(&name, "name", "", "NRI plugin name")
-	flag.StringVar(&idx, "idx", "", "NRI plugin index")
-	flag.StringVar(&socket, "socket", "", "NRI plugin socket path")
-	flag.Parse()
 
 	p := &nriPlugin{}
 	opts := []stub.Option{
 		stub.WithOnClose(p.onClose),
 		// Fail closed on timeout/conn errors; stay registered (nothing restarts us).
 		stub.WithFailurePolicy(&api.FailurePolicy{FailRequest: true, KeepConnected: true}),
-	}
-	if name != "" {
-		opts = append(opts, stub.WithPluginName(name))
-	}
-	if idx != "" {
-		opts = append(opts, stub.WithPluginIdx(idx))
-	}
-	if socket != "" {
-		opts = append(opts, stub.WithSocketPath(socket))
 	}
 
 	var err error

@@ -27,7 +27,7 @@ func isolateCache(t *testing.T) string {
 	return filepath.Join(dir, "docker-secrets-engine")
 }
 
-// --help must not start the daemon, which would unlink the live daemon's socket.
+// --help must not reach daemonMain, which binds the sockets and serves until signalled.
 func TestDaemonCommandHelp(t *testing.T) {
 	socketDir := isolateCache(t)
 
@@ -85,13 +85,15 @@ func TestDaemonCommandRejectsPositionalArgs(t *testing.T) {
 func TestSecondStartDoesNotDisturbLiveDaemon(t *testing.T) {
 	fsSock := filepath.Join(t.TempDir(), "engine.sock")
 
-	srv := daemon.NewServer(fsSock, engineName, version, commit, date)
-	go srv.ListenAndServe()
-	t.Cleanup(func() { srv.Close() })
+	srv := daemon.NewServer(fsSock, version, commit, date)
+	go func() { _ = srv.ListenAndServe() }()
+	t.Cleanup(func() { require.NoError(t, srv.Close()) })
 
-	require.Eventually(t, func() bool {
-		_, err := os.Stat(fsSock)
-		return err == nil
+	// The socket file appears at bind, before listen: only a dial proves the listener is up.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		conn, err := net.Dial("unix", fsSock)
+		require.NoError(c, err)
+		require.NoError(c, conn.Close())
 	}, 5*time.Second, 10*time.Millisecond)
 
 	_, err := daemon.ListenUnix(fsSock)
@@ -108,7 +110,7 @@ func TestSecondStartDoesNotDisturbLiveDaemon(t *testing.T) {
 	}
 	resp, err := client.Get("http://daemon/health")
 	require.NoError(t, err)
-	t.Cleanup(func() { resp.Body.Close() })
+	t.Cleanup(func() { require.NoError(t, resp.Body.Close()) })
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 }
 
@@ -119,7 +121,7 @@ func TestHarden(t *testing.T) {
 	assert.Zero(t, dumpable)
 }
 
-// A signal ends in a nil error, a plugin exit in an error; neither leaves a socket file.
+// A signal ends in a nil error and a serve error is returned; neither leaves a socket file.
 func TestServeUntilStopped(t *testing.T) {
 	socketFiles := func(t *testing.T, dir string) []string {
 		t.Helper()
@@ -135,7 +137,7 @@ func TestServeUntilStopped(t *testing.T) {
 		fsSock := filepath.Join(dir, "engine.sock")
 		fs, err := daemon.ListenUnix(fsSock)
 		require.NoError(t, err)
-		return daemon.NewServer(fsSock, engineName, version, commit, date), abstract, fs, dir
+		return daemon.NewServer(fsSock, version, commit, date), abstract, fs, dir
 	}
 
 	t.Run("signal exits cleanly", func(t *testing.T) {
@@ -143,36 +145,20 @@ func TestServeUntilStopped(t *testing.T) {
 		sigCh := make(chan os.Signal, 1)
 		sigCh <- syscall.SIGTERM
 
-		require.NoError(t, serveUntilStopped(srv, abstract, fs, sigCh, make(chan error)))
+		require.NoError(t, serveUntilStopped(srv, abstract, fs, sigCh))
 		require.Empty(t, socketFiles(t, dir))
 	})
 
-	t.Run("a crashed plugin is an error", func(t *testing.T) {
+	t.Run("a serve error is returned", func(t *testing.T) {
 		srv, abstract, fs, dir := newStoppedDaemon(t)
-		pluginEnded := make(chan error, 1)
-		pluginEnded <- errors.New("docker-pass plugin stopped")
 
-		err := serveUntilStopped(srv, abstract, fs, make(chan os.Signal), pluginEnded)
-		require.EqualError(t, err, "docker-pass plugin stopped")
+		err := serveUntilStopped(srv, failingListener{abstract}, fs, make(chan os.Signal))
+		require.EqualError(t, err, "boom")
 		require.Empty(t, socketFiles(t, dir))
 	})
-
-	// Seen first when systemd's signal to the plugin lands before the daemon's own.
-	t.Run("a signaled plugin is a stop", func(t *testing.T) {
-		srv, abstract, fs, _ := newStoppedDaemon(t)
-		pluginEnded := make(chan error, 1)
-		pluginEnded <- nil
-
-		require.NoError(t, serveUntilStopped(srv, abstract, fs, make(chan os.Signal), pluginEnded))
-	})
 }
 
-func TestExitCause(t *testing.T) {
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
-		assert.NoError(t, exitCause(syscall.WaitStatus(sig)), "signal %d", sig)
-	}
-	// wait4 keeps the exit status in the bits above the signal number.
-	for _, ws := range []syscall.WaitStatus{1 << 8, syscall.WaitStatus(syscall.SIGKILL)} {
-		assert.EqualError(t, exitCause(ws), "docker-pass plugin stopped")
-	}
-}
+// failingListener fails Accept; it still closes the real listener, so the socket file goes.
+type failingListener struct{ net.Listener }
+
+func (failingListener) Accept() (net.Conn, error) { return nil, errors.New("boom") }

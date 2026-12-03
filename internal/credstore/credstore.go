@@ -1,3 +1,4 @@
+// Package credstore stores shim secrets in a Docker credential helper.
 package credstore
 
 import (
@@ -5,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
 	"strings"
-	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/docker/cli/cli/config"
-	"github.com/docker/cli/cli/config/configfile"
 	"github.com/docker/docker-credential-helpers/client"
 	"github.com/docker/docker-credential-helpers/credentials"
 	"github.com/sirupsen/logrus"
@@ -23,38 +26,35 @@ var logger = logrus.WithField("component", "credstore")
 
 const (
 	// entryPrefix keeps shim entries apart from the `docker login` credentials in the same store.
-	// It is a scheme because docker login stores its server as typed: "docker-pass:5000" could be a login.
+	// A scheme, because docker login stores its server as typed: "docker-pass:5000" could be a login.
 	entryPrefix = "docker-pass://"
 	// helperUsername is constant and must never contain a secret ID: helpers use it as a path segment.
 	helperUsername = "docker-pass-cli"
 )
 
 type credStore struct {
-	mu          sync.Mutex
-	programFunc client.ProgramFunc
-	// loadErr is surfaced by configured() so config load failures aren't masked as "not configured".
-	loadErr error
+	// helper is the credential helper binary; empty leaves the store unconfigured.
+	helper string
+	// fromConfig: the helper comes from the Docker config in dir.
+	fromConfig bool
+	dir        string
+	// env replaces the process environment for the helper; nil inherits it.
+	env []string
 }
 
 var _ secrets.Store = &credStore{}
 
-func New(programFunc client.ProgramFunc) secrets.Store {
-	return &credStore{programFunc: programFunc}
+var errUnconfigured = errors.New("no credential helper configured: set credsStore in the Docker config")
+
+// New returns a store served by the named helper; an empty name leaves it unconfigured.
+func New(helper string) secrets.Store {
+	return &credStore{helper: helper}
 }
 
-func NewFromConfig() secrets.Store {
-	cfg, err := config.Load("")
-	if err != nil {
-		return &credStore{loadErr: fmt.Errorf("loading docker config: %w", err)}
-	}
-	return New(programFuncFromConfig(cfg))
-}
-
-func programFuncFromConfig(cfg *configfile.ConfigFile) client.ProgramFunc {
-	if cfg == nil || cfg.CredentialsStore == "" {
-		return nil
-	}
-	return client.NewShellProgramFunc("docker-credential-" + cfg.CredentialsStore)
+// NewFromConfig returns a store served by the Docker config's credsStore helper in dir (empty: Docker's default),
+// read before each use so that a helper change applies without a restart.
+func NewFromConfig(dir string) secrets.Store {
+	return &credStore{fromConfig: true, dir: dir}
 }
 
 func idToServerURL(id secrets.ID) string {
@@ -75,31 +75,74 @@ func keyToID(serverURL string) (secrets.ID, error) {
 	return secrets.ParseID(key)
 }
 
-func (s *credStore) configured() error {
-	if s.loadErr != nil {
-		return s.loadErr
+// configured returns the helper to run, or why the store cannot be used.
+func (s *credStore) configured() (string, error) {
+	if !s.fromConfig {
+		if s.helper == "" {
+			return "", errUnconfigured
+		}
+		return s.helper, nil
 	}
-	if s.programFunc == nil {
-		return fmt.Errorf("no credential helper configured: set credsStore in ~/.docker/config.json")
+	cfg, err := config.Load(s.dir)
+	if err != nil {
+		return "", fmt.Errorf("loading docker config: %w", err)
 	}
-	return nil
+	if cfg == nil || cfg.CredentialsStore == "" {
+		return "", errUnconfigured
+	}
+	return "docker-credential-" + cfg.CredentialsStore, nil
 }
 
-func (s *credStore) Save(_ context.Context, id secrets.ID, secret secrets.Secret) error {
-	if err := s.configured(); err != nil {
+// program runs the helper under the caller's context: a cancelled request ends a helper that is blocked on a prompt.
+func (s *credStore) program(ctx context.Context, helper string) client.ProgramFunc {
+	return func(args ...string) client.Program {
+		cmd := helperCommand(ctx, helper, args)
+		if s.env != nil {
+			cmd.Env = s.env
+		}
+		cmd.Stderr = os.Stderr
+		return shellProgram{cmd}
+	}
+}
+
+// helperCommand builds the helper's command.
+// WaitDelay stops the wait for a child, such as gpg, that outlives the helper.
+func helperCommand(ctx context.Context, helper string, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, helper)
+	cmd.Args = append(cmd.Args, args...)
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+type shellProgram struct{ cmd *exec.Cmd }
+
+func (p shellProgram) Output() ([]byte, error) { return p.cmd.Output() }
+
+func (p shellProgram) Input(in io.Reader) { p.cmd.Stdin = in }
+
+// getError drops a JSON reply, which can hold the secret, and keeps the helper's reason for failing.
+func getError(err error) error {
+	if msg, out, found := strings.Cut(err.Error(), ", out: `"); found && strings.HasPrefix(out, "{") {
+		return errors.New(msg)
+	}
+	return err
+}
+
+func (s *credStore) Save(ctx context.Context, id secrets.ID, secret secrets.Secret) error {
+	helper, err := s.configured()
+	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	val, err := secret.Marshal()
 	if err != nil {
 		return fmt.Errorf("marshal secret: %w", err)
 	}
-	if len(val) == 0 {
+	// Helpers that trim trailing newlines would store this as empty.
+	if len(bytes.Trim(val, "\r\n")) == 0 {
 		return secrets.ErrEmptySecret
 	}
-	// The helper protocol is JSON, which would silently turn other bytes into U+FFFD; keyrings stop at NUL.
+	// The helper protocol is JSON, which would silently turn invalid UTF-8 into U+FFFD; keyrings stop at NUL.
 	if !utf8.Valid(val) || bytes.IndexByte(val, 0) >= 0 {
 		return errors.New("secret value must be valid UTF-8 without NUL: credential helpers cannot store raw bytes")
 	}
@@ -112,7 +155,7 @@ func (s *credStore) Save(_ context.Context, id secrets.ID, secret secrets.Secret
 		Username:  helperUsername,
 		Secret:    string(val),
 	}
-	return client.Store(s.programFunc, creds)
+	return client.Store(s.program(ctx, helper), creds)
 }
 
 // Upsert is Save: helpers replace an existing entry in place.
@@ -120,29 +163,31 @@ func (s *credStore) Upsert(ctx context.Context, id secrets.ID, secret secrets.Se
 	return s.Save(ctx, id, secret)
 }
 
-func (s *credStore) Get(_ context.Context, id secrets.ID) (secrets.Secret, error) {
-	if err := s.configured(); err != nil {
+func (s *credStore) Get(ctx context.Context, id secrets.ID) (secrets.Secret, error) {
+	helper, err := s.configured()
+	if err != nil {
 		return nil, err
 	}
-	cred, err := client.Get(s.programFunc, idToServerURL(id))
+	cred, err := client.Get(s.program(ctx, helper), idToServerURL(id))
 	if err != nil {
 		if credentials.IsErrCredentialsNotFound(err) {
 			return nil, secrets.ErrNotFound
 		}
-		return nil, fmt.Errorf("get secret: %w", err)
+		return nil, fmt.Errorf("get secret: %w", getError(err))
 	}
 
-	// No metadata: Save rejects it, and a value read here must be storable again.
+	// No metadata: Save rejects it, so a value read here passes Save again.
 	return pass.NewPassValue([]byte(cred.Secret)), nil
 }
 
-func (s *credStore) Delete(_ context.Context, id secrets.ID) error {
-	if err := s.configured(); err != nil {
+func (s *credStore) Delete(ctx context.Context, id secrets.ID) error {
+	helper, err := s.configured()
+	if err != nil {
 		return err
 	}
-	if err := client.Erase(s.programFunc, idToServerURL(id)); err != nil {
-		// docker-credential-pass errors on a missing entry; upstream treats that as a no-op.
-		if _, getErr := client.Get(s.programFunc, idToServerURL(id)); credentials.IsErrCredentialsNotFound(getErr) {
+	if err := client.Erase(s.program(ctx, helper), idToServerURL(id)); err != nil {
+		// docker-credential-pass fails on a missing entry; a missing secret is a no-op.
+		if _, getErr := client.Get(s.program(ctx, helper), idToServerURL(id)); credentials.IsErrCredentialsNotFound(getErr) {
 			return nil
 		}
 		return err
@@ -150,51 +195,62 @@ func (s *credStore) Delete(_ context.Context, id secrets.ID) error {
 	return nil
 }
 
-func (s *credStore) GetAllMetadata(_ context.Context) (map[secrets.ID]secrets.Secret, error) {
-	if err := s.configured(); err != nil {
-		return nil, err
-	}
-	list, err := client.List(s.programFunc)
+// list returns the shim entries by ID with their helper key.
+func (s *credStore) list(ctx context.Context, helper string) (map[secrets.ID]string, error) {
+	helperList, err := client.List(s.program(ctx, helper))
 	if err != nil {
 		return nil, fmt.Errorf("list secrets: %w", err)
 	}
 
-	result := make(map[secrets.ID]secrets.Secret, len(list))
-	for serverURL := range list {
+	entries := make(map[secrets.ID]string, len(helperList))
+	for serverURL := range helperList {
 		id, err := keyToID(serverURL)
 		if err != nil {
-			// No key in the message: the ones skipped here are the user's docker login hosts.
+			// No key in the message: skipped keys are the user's docker login hosts.
 			logger.WithError(err).Debug("skipping credential entry")
 			continue
 		}
+		entries[id] = serverURL
+	}
+	return entries, nil
+}
+
+func (s *credStore) GetAllMetadata(ctx context.Context) (map[secrets.ID]secrets.Secret, error) {
+	helper, err := s.configured()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := s.list(ctx, helper)
+	if err != nil {
+		return nil, err
+	}
+
+	result := make(map[secrets.ID]secrets.Secret, len(entries))
+	for id := range entries {
 		result[id] = pass.NewPassValue(nil)
 	}
 	return result, nil
 }
 
-func (s *credStore) Filter(_ context.Context, pattern secrets.Pattern) (map[secrets.ID]secrets.Secret, error) {
-	if err := s.configured(); err != nil {
+func (s *credStore) Filter(ctx context.Context, pattern secrets.Pattern) (map[secrets.ID]secrets.Secret, error) {
+	helper, err := s.configured()
+	if err != nil {
 		return nil, err
 	}
-	list, err := client.List(s.programFunc)
+	entries, err := s.list(ctx, helper)
 	if err != nil {
-		return nil, fmt.Errorf("list secrets: %w", err)
+		return nil, err
 	}
 
 	result := make(map[secrets.ID]secrets.Secret)
-	for serverURL := range list {
-		id, err := keyToID(serverURL)
-		if err != nil {
-			logger.WithError(err).Debug("skipping credential entry")
-			continue
-		}
+	for id, serverURL := range entries {
 		if !pattern.Match(id) {
 			continue
 		}
-		cred, err := client.Get(s.programFunc, trimRegistryLabel(serverURL))
+		cred, err := client.Get(s.program(ctx, helper), trimRegistryLabel(serverURL))
 		if err != nil {
-			logger.WithError(err).WithField("key", serverURL).Warn("skipping credential entry: get failed")
-			continue
+			// A skipped read would surface as "secret not found" and hide the real failure.
+			return nil, fmt.Errorf("get secret %q: %w", id, getError(err))
 		}
 		result[id] = pass.NewPassValue([]byte(cred.Secret))
 	}

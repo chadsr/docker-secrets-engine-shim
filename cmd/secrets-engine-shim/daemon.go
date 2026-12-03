@@ -1,12 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"syscall"
 	"time"
@@ -15,10 +15,13 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
+	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore"
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 	apiconfig "github.com/docker/secrets-engine/client/config"
-	pluginapi "github.com/docker/secrets-engine/plugin/api"
-	"github.com/docker/secrets-engine/plugin/ipc"
+	apiversion "github.com/docker/secrets-engine/client/version"
+	pluginresolver "github.com/docker/secrets-engine/plugin/api/resolver"
+	passplugin "github.com/docker/secrets-engine/plugins/pass"
+	"github.com/docker/secrets-engine/secrets"
 )
 
 func runDaemon() {
@@ -49,11 +52,12 @@ func daemonMain() {
 	abstractSock := apiconfig.StandaloneSocketPath()
 	fsSock := apiconfig.DesktopSocketPath()
 
-	srv := daemon.NewServer(abstractSock, engineName, version, commit, date)
+	srv := daemon.NewServer(abstractSock, version, commit, date)
 	logger := srv.Logger
 	if err := harden(); err != nil {
 		logger.WithError(err).Fatal("harden daemon process")
 	}
+	registerPassPlugin(logger, srv)
 
 	// The abstract socket is exclusive: bind it first, so a second instance fails before the filesystem one.
 	abstractListener, err := daemon.ListenUnix(abstractSock)
@@ -61,64 +65,80 @@ func daemonMain() {
 		logger.WithError(err).Fatal("could not bind abstract socket; is another instance already running?")
 	}
 
-	// Abstract socket: NRI plugin and `docker pass`. Filesystem socket: mcp-gateway.
+	// Abstract socket: NRI plugin and `docker pass`. Filesystem socket: Docker MCP.
 	fsListener, err := daemon.ListenUnix(fsSock)
 	if err != nil {
-		abstractListener.Close()
+		closeListeners(logger, abstractListener)
 		logger.Fatalf("listening on %s: %v", fsSock, err)
 	}
 	if err := os.Chmod(fsSock, 0o600); err != nil {
 		logger.Warnf("chmod %s: %v", fsSock, err)
-	}
-	go func() {
-		if err := serveErr(srv.Serve(fsListener)); err != nil {
-			logger.WithError(err).Error("filesystem socket serve loop died")
-		}
-	}()
-
-	_, pluginEnded, err := startPlugin(logger, srv)
-	if err != nil {
-		abstractListener.Close()
-		fsListener.Close()
-		srv.Close()
-		logger.Fatalf("could not start docker-pass plugin: %v", err)
 	}
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
 	logger.Infof("listening on %s and %s", abstractSock, fsSock)
-	if err := serveUntilStopped(srv, abstractListener, fsListener, sigCh, pluginEnded); err != nil {
+	if err := serveUntilStopped(srv, abstractListener, fsListener, sigCh); err != nil {
 		logger.Fatal(err)
 	}
 }
 
-// serveUntilStopped returns nil on a signal or on a stop that killed the plugin, and an error on any other
-// plugin end, so the daemon exits 1 and the unit restarts it.
-func serveUntilStopped(
-	srv *daemon.Server, abstractListener, fsListener net.Listener, sigCh <-chan os.Signal, pluginEnded <-chan error,
-) error {
-	cause := make(chan error, 1)
+// registerPassPlugin registers the built-in docker-pass plugin, served in-process.
+func registerPassPlugin(logger *logrus.Entry, srv *daemon.Server) {
+	// Clients drop plugins whose version does not parse.
+	if _, err := apiversion.NewVersion(version); err != nil {
+		logger.Fatalf("invalid version %q: %v", version, err)
+	}
+	pp, err := passplugin.NewPassPlugin(logger, credstore.NewFromConfig(""))
+	if err != nil {
+		logger.Fatalf("failed to create pass plugin: %v", err)
+	}
+	srv.Registry.Register(cmdDockerPass, version, secrets.MustParsePattern("**"), pluginresolver.NewResolverHandler(pp))
+}
+
+// serveUntilStopped serves both sockets until a signal, then lets running requests finish.
+// An abstract-socket serve error is returned; a filesystem-socket one is only logged.
+func serveUntilStopped(srv *daemon.Server, abstractListener, fsListener net.Listener, sigCh <-chan os.Signal) error {
+	stopped := make(chan struct{})
 	go func() {
-		var err error
-		select {
-		case <-sigCh:
-		case err = <-pluginEnded: // nil when a stop signaled the plugin
+		<-sigCh
+		srv.Logger.Info("shutting down")
+		closeListeners(srv.Logger, abstractListener, fsListener)
+		drain(srv)
+		close(stopped)
+	}()
+	go func() {
+		if err := serveErr(srv.Serve(fsListener)); err != nil {
+			srv.Logger.WithError(err).Error("filesystem socket serve loop died")
 		}
-		if err == nil {
-			srv.Logger.Info("shutting down")
-		}
-		// Closing the listeners unlinks the socket files.
-		abstractListener.Close()
-		fsListener.Close()
-		srv.Close()
-		cause <- err
 	}()
 
 	if err := serveErr(srv.Serve(abstractListener)); err != nil {
+		closeListeners(srv.Logger, abstractListener, fsListener)
+		_ = srv.Close()
 		return err
 	}
-	return <-cause
+	<-stopped
+	return nil
+}
+
+// closeListeners unlinks the socket files and ends the serve loops; an error means a listener was already closed.
+func closeListeners(logger *logrus.Entry, listeners ...net.Listener) {
+	for _, l := range listeners {
+		if err := l.Close(); err != nil {
+			logger.WithError(err).Debug("closing listener")
+		}
+	}
+}
+
+// drain caps graceful shutdown at two seconds, so a hung request cannot stall exit.
+func drain(srv *daemon.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if srv.Shutdown(ctx) != nil {
+		_ = srv.Close()
+	}
 }
 
 // serveErr drops the errors a shutdown produces.
@@ -129,74 +149,10 @@ func serveErr(err error) error {
 	return err
 }
 
-// harden: no core dumps, no ptrace or /proc/<pid>/mem.
+// harden blocks the same-uid paths to secrets in memory: core dumps, ptrace and /proc/<pid>/mem.
 func harden() error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err
 	}
 	return unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{Cur: 0, Max: 0})
-}
-
-// startPlugin spawns this binary as the docker-pass plugin subprocess.
-// The channel reports how the plugin ended: nil when a stop signaled it, an error otherwise.
-func startPlugin(logger *logrus.Entry, srv *daemon.Server) (*exec.Cmd, <-chan error, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return nil, nil, fmt.Errorf("resolving executable path: %w", err)
-	}
-
-	cmd := exec.Command(self)
-	// argv[0] selects docker-pass mode in the multicall dispatch.
-	cmd.Args[0] = cmdDockerPass
-
-	localConn, fdWrapper, err := ipc.NewConnectionPair(cmd)
-	if err != nil {
-		return nil, nil, fmt.Errorf("creating connection pair: %w", err)
-	}
-
-	launchCfg := ipc.PluginConfigFromEngine{
-		Name:                cmdDockerPass,
-		RegistrationTimeout: 10 * time.Second,
-		Custom:              fdWrapper.ToCustomCfg(),
-	}
-	cfgStr, err := launchCfg.ToString()
-	if err != nil {
-		return nil, nil, fmt.Errorf("marshaling plugin config: %w", err)
-	}
-	cmd.Env = append(os.Environ(), pluginapi.PluginLaunchedByEngineVar+"="+cfgStr)
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("starting plugin subprocess: %w", err)
-	}
-
-	ended := make(chan error, 1)
-	go func() {
-		ref := &daemon.PluginClientRef{}
-		closer, client, err := ipc.NewServerIPC(logger, localConn, daemon.TagPluginClient(srv.Mux(), ref), nil)
-		if err != nil {
-			logger.WithError(err).Error("plugin IPC setup error")
-			ended <- err
-			return
-		}
-		ref.Set(client)
-
-		state, _ := cmd.Process.Wait()
-		closer.Close()
-		srv.Registry.Unregister(cmdDockerPass)
-		ws, _ := state.Sys().(syscall.WaitStatus)
-		ended <- exitCause(ws)
-	}()
-
-	logger.Infof("started docker-pass plugin (pid %d)", cmd.Process.Pid)
-	return cmd, ended, nil
-}
-
-// exitCause: a stop signals the whole cgroup, so the plugin can be seen dying before the daemon's own signal.
-func exitCause(ws syscall.WaitStatus) error {
-	if ws.Signaled() && (ws.Signal() == syscall.SIGTERM || ws.Signal() == syscall.SIGINT) {
-		return nil
-	}
-	return errors.New("docker-pass plugin stopped")
 }

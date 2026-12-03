@@ -3,8 +3,6 @@ package daemon
 import (
 	"context"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -13,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	resolverv1 "github.com/docker/secrets-engine/client/api/resolver/v1"
-	resolverv1rpc "github.com/docker/secrets-engine/plugin/api/resolver/v1/resolverv1rpc"
+	rpc "github.com/docker/secrets-engine/plugin/rpc"
 	"github.com/docker/secrets-engine/secrets"
 )
 
@@ -23,6 +21,7 @@ func discardLogger() *logrus.Entry {
 	return l.WithField("component", "daemon-test")
 }
 
+// Clients map the rpc code to their message, so the code is what matters.
 func TestDaemonResolver_GetSecrets_no_plugins(t *testing.T) {
 	registry := NewRegistry()
 	svc := &DaemonResolver{Registry: registry, Logger: discardLogger()}
@@ -31,22 +30,7 @@ func TestDaemonResolver_GetSecrets_no_plugins(t *testing.T) {
 	req.SetPattern("mysecret")
 
 	_, err := svc.GetSecrets(t.Context(), req)
-	assert.Error(t, err)
-}
-
-func TestDaemonResolver_GetSecrets_plugin_not_connected(t *testing.T) {
-	registry := NewRegistry()
-	pattern := secrets.MustParsePattern("**")
-	registry.Register("test-plugin", "v1.0.0", pattern, nil)
-
-	svc := &DaemonResolver{Registry: registry, Logger: discardLogger()}
-
-	req := &resolverv1.GetSecretsRequest{}
-	req.SetPattern("mysecret")
-
-	_, err := svc.GetSecrets(t.Context(), req)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no connection")
+	assert.Equal(t, rpc.CodeNotFound, rpc.CodeOf(err))
 }
 
 func TestDaemonResolver_GetSecrets_invalid_pattern(t *testing.T) {
@@ -57,18 +41,12 @@ func TestDaemonResolver_GetSecrets_invalid_pattern(t *testing.T) {
 	req.SetPattern("!!!invalid!!!")
 
 	_, err := svc.GetSecrets(t.Context(), req)
-	require.Error(t, err)
+	assert.Equal(t, rpc.CodeInvalidArgument, rpc.CodeOf(err))
 }
 
 func TestDaemonResolver_GetSecrets_enforces_request_timeout(t *testing.T) {
 	registry := NewRegistry()
-	hanging := &http.Client{
-		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			<-r.Context().Done()
-			return nil, r.Context().Err()
-		}),
-	}
-	registry.Register("hang-plugin", "v1.0.0", secrets.MustParsePattern("**"), hanging)
+	registry.Register("hang-plugin", "v0.0.0", secrets.MustParsePattern("**"), hangingService{})
 
 	svc := &DaemonResolver{Registry: registry, Logger: discardLogger(), RequestTimeout: 50 * time.Millisecond}
 
@@ -82,9 +60,39 @@ func TestDaemonResolver_GetSecrets_enforces_request_timeout(t *testing.T) {
 	assert.Less(t, time.Since(start), 5*time.Second, "plugin call must be bounded by the request timeout")
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
+// Without a request timeout only the caller's deadline ends a call: a helper may prompt.
+func TestDaemonResolver_GetSecrets_waits_for_the_callers_deadline(t *testing.T) {
+	registry := NewRegistry()
+	registry.Register("hang-plugin", "v0.0.0", secrets.MustParsePattern("**"), hangingService{})
 
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+	svc := &DaemonResolver{Registry: registry, Logger: discardLogger()}
+
+	req := &resolverv1.GetSecretsRequest{}
+	req.SetPattern("mysecret")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := svc.GetSecrets(ctx, req)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
+// Zero RequestTimeout adds no deadline of its own: a helper may prompt.
+func TestDaemonResolver_withTimeout_without_RequestTimeout(t *testing.T) {
+	ctx, cancel := (&DaemonResolver{}).withTimeout(t.Context())
+	defer cancel()
+	_, hasDeadline := ctx.Deadline()
+	assert.False(t, hasDeadline)
+}
+
+// hangingService stands in for a plugin blocked on a credential helper.
+type hangingService struct{}
+
+func (hangingService) GetSecrets(
+	ctx context.Context, _ *resolverv1.GetSecretsRequest,
+) (*resolverv1.GetSecretsResponse, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
 
 // A plugin's store is a map, so its order is random: the daemon must not pass it on.
 func TestDaemonResolver_GetSecrets_sorted_by_id(t *testing.T) {
@@ -94,19 +102,9 @@ func TestDaemonResolver_GetSecrets_sorted_by_id(t *testing.T) {
 		e.SetId(id)
 		unsorted.SetEnvelopes(append(unsorted.GetEnvelopes(), e))
 	}
-	mux := http.NewServeMux()
-	mux.Handle(resolverv1rpc.NewResolverServiceHandler(cannedService{unsorted}))
-	plugin := httptest.NewServer(mux)
-	t.Cleanup(plugin.Close)
-	// The SDK client dials the base URL's host; route it to the test server.
-	client := plugin.Client()
-	client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		r.URL.Host = plugin.Listener.Addr().String()
-		return http.DefaultTransport.RoundTrip(r)
-	})
 
 	registry := NewRegistry()
-	registry.Register("map-plugin", "v1.0.0", secrets.MustParsePattern("**"), client)
+	registry.Register("map-plugin", "v0.0.0", secrets.MustParsePattern("**"), cannedService{unsorted})
 	svc := &DaemonResolver{Registry: registry, Logger: discardLogger()}
 
 	req := &resolverv1.GetSecretsRequest{}
