@@ -144,10 +144,10 @@ func (s *credStore) Save(ctx context.Context, id secrets.ID, secret secrets.Secr
 	}
 	// The helper protocol is JSON, which would silently turn invalid UTF-8 into U+FFFD; keyrings stop at NUL.
 	if !utf8.Valid(val) || bytes.IndexByte(val, 0) >= 0 {
-		return errors.New("secret value must be valid UTF-8 without NUL: credential helpers cannot store raw bytes")
+		return errors.New("secret value must be valid UTF-8 without NUL bytes")
 	}
 	if len(secret.Metadata()) > 0 {
-		return errors.New("metadata is not supported: credential helpers cannot store it")
+		return errors.New("metadata is not supported by credential helpers")
 	}
 
 	creds := &credentials.Credentials{
