@@ -44,23 +44,7 @@ func TestDaemonResolver_GetSecrets_invalid_pattern(t *testing.T) {
 	assert.Equal(t, rpc.CodeInvalidArgument, rpc.CodeOf(err))
 }
 
-func TestDaemonResolver_GetSecrets_enforces_request_timeout(t *testing.T) {
-	registry := NewRegistry()
-	registry.Register("hang-plugin", "v0.0.0", secrets.MustParsePattern("**"), hangingService{})
-
-	svc := &DaemonResolver{Registry: registry, Logger: discardLogger(), RequestTimeout: 50 * time.Millisecond}
-
-	req := &resolverv1.GetSecretsRequest{}
-	req.SetPattern("mysecret")
-
-	start := time.Now()
-	_, err := svc.GetSecrets(t.Context(), req)
-	require.Error(t, err)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
-	assert.Less(t, time.Since(start), 5*time.Second, "plugin call must be bounded by the request timeout")
-}
-
-// Without a request timeout only the caller's deadline ends a call: a helper may prompt.
+// Only the caller's deadline ends a call: a helper may prompt.
 func TestDaemonResolver_GetSecrets_waits_for_the_callers_deadline(t *testing.T) {
 	registry := NewRegistry()
 	registry.Register("hang-plugin", "v0.0.0", secrets.MustParsePattern("**"), hangingService{})
@@ -74,14 +58,6 @@ func TestDaemonResolver_GetSecrets_waits_for_the_callers_deadline(t *testing.T) 
 	defer cancel()
 	_, err := svc.GetSecrets(ctx, req)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
-}
-
-// Zero RequestTimeout adds no deadline of its own: a helper may prompt.
-func TestDaemonResolver_withTimeout_without_RequestTimeout(t *testing.T) {
-	ctx, cancel := (&DaemonResolver{}).withTimeout(t.Context())
-	defer cancel()
-	_, hasDeadline := ctx.Deadline()
-	assert.False(t, hasDeadline)
 }
 
 // hangingService stands in for a plugin blocked on a credential helper.
