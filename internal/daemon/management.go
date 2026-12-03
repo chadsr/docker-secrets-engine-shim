@@ -49,7 +49,7 @@ func (m *ManagementService) DisablePlugin(
 	return nil, m.pluginConfigError(req.GetName())
 }
 
-// pluginConfigError fails for every plugin; an unknown name is not found.
+// pluginConfigError always fails; an unknown name is not found.
 func (m *ManagementService) pluginConfigError(name string) error {
 	for _, e := range m.Registry.List() {
 		if e.Name == name {

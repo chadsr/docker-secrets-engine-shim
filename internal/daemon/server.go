@@ -53,7 +53,7 @@ func NewServer(socketPath, version, commitHash, date string) *Server {
 		&DaemonResolver{Registry: s.Registry, Logger: logger},
 	))
 
-	// `docker pass run` authorizes before resolving; the engine must serve this.
+	// Mounted because `docker pass run` authorizes before resolving.
 	mux.Handle(resolverv1rpc.NewAuthorizerServiceHandler(
 		resolver.NewAuthorizerHandler(allowAllAuthorizer{logger: logger}),
 	))
@@ -72,7 +72,7 @@ func (s *Server) Listen() (net.Listener, error) {
 	return ListenUnix(s.socketPath)
 }
 
-// Serve serves l; only peers with the daemon's uid or root get through.
+// Serve serves l; only the daemon's uid or root get through.
 func (s *Server) Serve(l net.Listener) error {
 	return s.server.Serve(NewPeerCredListener(l))
 }

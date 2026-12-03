@@ -19,7 +19,7 @@ import (
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
 )
 
-// isolateCache points XDG_CACHE_HOME at a temp dir, so tests can assert the socket dir is never created.
+// isolateCache points XDG_CACHE_HOME at a temp dir.
 func isolateCache(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -27,7 +27,7 @@ func isolateCache(t *testing.T) string {
 	return filepath.Join(dir, "docker-secrets-engine")
 }
 
-// --help must not reach daemonMain, which binds the sockets and serves until signalled.
+// --help must exit before daemonMain binds the sockets.
 func TestDaemonCommandHelp(t *testing.T) {
 	socketDir := isolateCache(t)
 
@@ -89,7 +89,7 @@ func TestSecondStartDoesNotDisturbLiveDaemon(t *testing.T) {
 	go func() { _ = srv.ListenAndServe() }()
 	t.Cleanup(func() { require.NoError(t, srv.Close()) })
 
-	// The socket file appears at bind, before listen: only a dial proves the listener is up.
+	// The file appears before the listener: only a dial proves it.
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		conn, err := net.Dial("unix", fsSock)
 		require.NoError(c, err)
@@ -121,7 +121,7 @@ func TestHarden(t *testing.T) {
 	assert.Zero(t, dumpable)
 }
 
-// A signal ends in a nil error and a serve error is returned; neither leaves a socket file.
+// Signal: nil error. Serve error: returned. Neither leaves a socket file.
 func TestServeUntilStopped(t *testing.T) {
 	socketFiles := func(t *testing.T, dir string) []string {
 		t.Helper()
@@ -158,7 +158,7 @@ func TestServeUntilStopped(t *testing.T) {
 	})
 }
 
-// failingListener fails Accept; it still closes the real listener, so the socket file goes.
+// failingListener fails Accept but still closes the real listener.
 type failingListener struct{ net.Listener }
 
 func (failingListener) Accept() (net.Conn, error) { return nil, errors.New("boom") }

@@ -11,12 +11,12 @@ import (
 	"time"
 )
 
-// ErrSocketInUse means a live listener owns the socket; do not remove the file.
+// ErrSocketInUse means a live listener owns the socket.
 var ErrSocketInUse = errors.New("socket in use by another process")
 
 const probeTimeout = 500 * time.Millisecond
 
-// ListenUnix removes a stale socket file before binding; a live socket or non-socket file is an error.
+// ListenUnix removes a stale socket file before binding.
 func ListenUnix(path string) (net.Listener, error) {
 	if !strings.HasPrefix(path, "@") {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -48,7 +48,7 @@ func ListenUnix(path string) (net.Listener, error) {
 	return l, nil
 }
 
-// checkSocketDir refuses a directory other users can write: they could replace the socket with their own.
+// checkSocketDir refuses a directory other users can write.
 // shortcut: ancestors are not checked, upgrade if a shared XDG_CACHE_HOME matters.
 func checkSocketDir(dir string) error {
 	fi, err := os.Stat(dir)
@@ -62,7 +62,7 @@ func checkSocketDir(dir string) error {
 	return nil
 }
 
-// probeSocket dials path; a nil error means a live listener answered.
+// probeSocket dials path; nil means a live listener answered.
 func probeSocket(path string) error {
 	conn, err := net.DialTimeout("unix", path, probeTimeout)
 	if err != nil {
@@ -71,8 +71,8 @@ func probeSocket(path string) error {
 	return conn.Close()
 }
 
-// staleSocket reports whether a failed probe means nothing listens on the path.
-// A timeout does not count: a live listener with a full backlog times out too.
+// staleSocket reports whether a failed probe means nothing listens.
+// A timeout does not count: a full backlog times out too.
 func staleSocket(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)
 }

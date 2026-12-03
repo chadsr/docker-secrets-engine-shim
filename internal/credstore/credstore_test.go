@@ -23,7 +23,7 @@ import (
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
 )
 
-// testHelperEnv names the helper this test binary acts as when re-exec'd: "fake" or a key in realHelpers.
+// testHelperEnv names the helper this binary acts as when re-exec'd.
 const testHelperEnv = "CREDSTORE_TEST_HELPER"
 
 var (
@@ -31,7 +31,7 @@ var (
 	realHelpers = map[string]credentials.Helper{}
 )
 
-// TestMain doubles as the helper process, so tests need no `go build`.
+// TestMain doubles as the helper process: no `go build` needed.
 func TestMain(m *testing.M) {
 	var err error
 	if testBin, err = os.Executable(); err != nil {
@@ -54,7 +54,7 @@ func newTestStore(t *testing.T) secrets.Store {
 	return storeWithState(t, nil)
 }
 
-// storeWithState seeds the fake helper with entries keyed by server URL; FAKE_HELPER_STATE is process-wide.
+// storeWithState seeds the fake helper with entries keyed by server URL.
 func storeWithState(t *testing.T, entries map[string]map[string]string) secrets.Store {
 	t.Helper()
 	if entries == nil {
@@ -71,7 +71,7 @@ func storeWithState(t *testing.T, entries map[string]map[string]string) secrets.
 	return New(testBin)
 }
 
-// fakeState returns what the fake helper has stored, keyed by server URL.
+// fakeState returns the fake helper's entries, keyed by server URL.
 func fakeState(t *testing.T) map[string]struct{ Username, Secret string } {
 	t.Helper()
 	entries := map[string]struct{ Username, Secret string }{}
@@ -79,7 +79,7 @@ func fakeState(t *testing.T) map[string]struct{ Username, Secret string } {
 	return entries
 }
 
-// readState reads the state file through its directory, as the helper does.
+// readState reads the state file through its directory, like the helper.
 func readState(t *testing.T) []byte {
 	t.Helper()
 	state := os.Getenv("FAKE_HELPER_STATE")
@@ -129,7 +129,7 @@ func TestNewFromConfig(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "docker-credential-pass", helper)
 
-	// A daemon keeps its store for its lifetime: a helper changed after its start applies without a restart.
+	// A helper changed after the daemon starts applies without a restart.
 	s := NewFromConfig("")
 	require.NoError(t, os.WriteFile(configFile, []byte(`{"credsStore":"secretservice"}`), 0o600))
 	helper, err = configured(s)
@@ -154,7 +154,7 @@ func TestSaveAndGet(t *testing.T) {
 	got, err := s.Get(ctx, id)
 	require.NoError(t, err)
 	assert.Equal(t, "s3cr3t", mustValue(t, got))
-	// The ID must never reach the username: docker-credential-pass turns it into a nested path.
+	// The ID must never reach the username: it would become a path.
 	assert.Equal(t,
 		map[string]struct{ Username, Secret string }{"docker-pass://db/pass": {"docker-pass-cli", "s3cr3t"}},
 		fakeState(t))
@@ -194,7 +194,7 @@ func TestSaveRejectsWhitespaceOnlySecret(t *testing.T) {
 	s := newTestStore(t)
 	id := mustID(t, "db/pass")
 
-	// docker-credential-pass trims trailing newlines and would store these as empty.
+	// docker-credential-pass trims trailing newlines.
 	for _, raw := range [][]byte{[]byte("\n"), []byte("\r\n")} {
 		assert.ErrorIs(t, s.Save(ctx, id, pass.NewPassValue(raw)), secrets.ErrEmptySecret, "%q", raw)
 	}
@@ -207,7 +207,7 @@ func TestSaveRejectsMetadata(t *testing.T) {
 	secret := pass.NewPassValue([]byte("v"))
 	require.NoError(t, secret.SetMetadata(map[string]string{"k": "v"}))
 
-	// Credential helpers have nowhere to put metadata; dropping it would silently lose data.
+	// Helpers cannot store metadata; dropping it would lose data.
 	assert.ErrorContains(t, s.Save(ctx, mustID(t, "db/pass"), secret), "metadata is not supported")
 	assert.ErrorContains(t, s.Upsert(ctx, mustID(t, "db/pass"), secret), "metadata is not supported")
 	assert.Empty(t, fakeState(t))
@@ -217,7 +217,7 @@ func TestSaveRejectsBytesHelpersCannotStore(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)
 
-	// The helper protocol is JSON, which would silently turn the value into U+FFFD; keyrings stop at NUL.
+	// JSON would turn the value into U+FFFD; keyrings stop at NUL.
 	for _, raw := range [][]byte{[]byte("a\xffb"), []byte("a\x00b")} {
 		value := pass.NewPassValue(raw)
 		assert.ErrorContains(t, s.Save(ctx, mustID(t, "db/pass"), value), "valid UTF-8 without NUL", "%q", raw)
@@ -230,7 +230,7 @@ func TestGetMissingIsNotFound(t *testing.T) {
 	s := newTestStore(t)
 
 	_, err := s.Get(context.Background(), mustID(t, "nope"))
-	// `docker pass get` prints the error text verbatim: it must stay "secret not found".
+	// Printed verbatim by `docker pass get`: keep it "secret not found".
 	assert.Equal(t, "secret not found", err.Error())
 	assert.ErrorIs(t, err, secrets.ErrNotFound)
 }
@@ -258,7 +258,7 @@ func TestDeleteMissingIsNoOp(t *testing.T) {
 func TestDeleteReturnsHelperError(t *testing.T) {
 	s := New("/nonexistent")
 
-	// Anything but "missing" must surface: deleting must never look like it worked.
+	// Anything but "missing" must surface.
 	assert.ErrorContains(t, s.Delete(context.Background(), mustID(t, "nope")), "error erasing credentials")
 }
 
@@ -269,7 +269,7 @@ func TestDeleteReturnsEraseError(t *testing.T) {
 	require.NoError(t, s.Save(ctx, id, pass.NewPassValue([]byte("v"))))
 	t.Setenv("FAKE_HELPER_ERASE_FAIL", "docker-pass://db/a")
 
-	// The entry still exists, so this is a real failure and not a missing secret.
+	// The entry still exists: a real failure, not a missing secret.
 	assert.ErrorContains(t, s.Delete(ctx, id), "error erasing credentials")
 }
 
@@ -281,7 +281,7 @@ func TestFilterReturnsGetFailure(t *testing.T) {
 		require.NoError(t, s.Save(ctx, mustID(t, id), pass.NewPassValue([]byte("v"))))
 	}
 
-	// Skipping the entry would surface as "secret not found" and hide the failure.
+	// Skipping the entry would hide the failure.
 	result, err := s.Filter(ctx, secrets.MustParsePattern("db/*"))
 	want := "get secret \"db/a\": error getting credentials - err: exit status 1, out: `simulated failure`"
 	require.EqualError(t, err, want)
@@ -289,7 +289,7 @@ func TestFilterReturnsGetFailure(t *testing.T) {
 }
 
 func TestGetError(t *testing.T) {
-	// A reply can hold the secret; other output is the reason for failing.
+	// The reply can hold the secret; the rest is the reason.
 	err := errors.New("error getting credentials - err: signal: terminated, out: `{\"Secret\":\"s3cr3t\"}`")
 	assert.EqualError(t, getError(err), "error getting credentials - err: signal: terminated")
 
@@ -311,7 +311,7 @@ func TestHelperOutputStaysOutOfErrorsAndLogs(t *testing.T) {
 		logger.Logger.SetLevel(logrus.InfoLevel)
 	})
 
-	// The helper wrote its reply and then died: the reply holds the secret and must not travel further.
+	// The helper died after replying: the reply holds the secret.
 	_, err := s.Get(ctx, id)
 	assert.ErrorContains(t, err, "error getting credentials")
 	_, err = s.Filter(ctx, secrets.MustParsePattern("db/*"))
@@ -320,7 +320,7 @@ func TestHelperOutputStaysOutOfErrorsAndLogs(t *testing.T) {
 	assert.NotContains(t, logs.String(), "s3cr3t")
 }
 
-// A child the helper left behind must not keep the call waiting.
+// An orphaned child must not keep the call waiting.
 func TestCancelledContextEndsHelper(t *testing.T) {
 	t.Setenv("FAKE_HELPER_SLEEP_MS", "5000")
 	t.Setenv("FAKE_HELPER_CHILD_SLEEP_MS", "5000")
@@ -404,7 +404,7 @@ func TestDockerLoginKeysAreIgnored(t *testing.T) {
 		"docker-pass:5000": {"Username": "carol", "Secret": "login-secret"},
 	})
 
-	// Registry logins are not secrets: listing or revealing them would leak credentials.
+	// Registry logins are not secrets: listing them would leak credentials.
 	filtered, err := s.Filter(ctx, secrets.MustParsePattern("**"))
 	require.NoError(t, err)
 	assert.Empty(t, filtered)
@@ -445,7 +445,7 @@ func TestColonIDsRoundTripUnchanged(t *testing.T) {
 	ctx := context.Background()
 	s := newTestStore(t)
 
-	// ":" is a valid ID rune: it must survive the docker-pass:// key unchanged.
+	// ":" is a valid ID rune: it must survive the key unchanged.
 	id := mustID(t, "localhost:5000/token")
 	require.NoError(t, s.Save(ctx, id, pass.NewPassValue([]byte("v"))))
 

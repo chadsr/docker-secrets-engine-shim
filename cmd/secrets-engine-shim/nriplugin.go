@@ -21,12 +21,9 @@ import (
 
 const sePrefix = "se://"
 
-// Characters the runtime cannot set in a container's environment.
-const illegalEnvChars = `!@#$%^&*()-+=\{}[]|;:'",<>?/` + " "
-
 var (
 	errNotConfigured = errors.New("plugin not configured: cannot resolve se:// values")
-	errEnvName       = errors.New("invalid environment variable name")
+	errEnvName       = errors.New("environment variable name must not start with '-'")
 )
 
 type nriPlugin struct {
@@ -37,8 +34,7 @@ type nriPlugin struct {
 func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (stub.EventMask, error) {
 	logrus.Infof("connected to %s/%s", runtime, version)
 
-	// The runtime drops a plugin whose Configure fails, and se:// values would then pass as literals:
-	// stay registered and fail closed per container instead.
+	// A failed Configure drops the plugin: fail per container instead.
 	uid, err := configUID(cfg)
 	if err != nil {
 		logrus.Errorf("invalid NRI plugin config: %v", err)
@@ -59,7 +55,7 @@ func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (
 	return 0, nil
 }
 
-// dialDaemon sees only the base URL's host, so the path and the peer check ride in the closure.
+// Dials socketPath with the peer check; the SDK's address is ignored.
 func dialDaemon(uid uint32, socketPath string) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return daemon.DialPeer(uid)(ctx, "unix", socketPath)
@@ -71,18 +67,15 @@ func (p *nriPlugin) CreateContainer(
 ) (*api.ContainerAdjustment, []*api.ContainerUpdate, error) {
 	adjustment := &api.ContainerAdjustment{}
 
-	for _, env := range ctr.GetEnv() {
-		key, val, ok := strings.Cut(env, "=")
-		if !ok {
-			continue
-		}
-		name, found := strings.CutPrefix(val, sePrefix)
+	for _, kv := range api.FromOCIEnv(ctr.GetEnv()) {
+		name, found := strings.CutPrefix(kv.Value, sePrefix)
 		if !found {
 			continue
 		}
 
-		if strings.ContainsAny(key, illegalEnvChars) {
-			return nil, nil, fmt.Errorf("container %s: resolving %s: %w", ctr.GetName(), key, errEnvName)
+		// NRI takes a leading dash as removal.
+		if strings.HasPrefix(kv.Key, "-") {
+			return nil, nil, fmt.Errorf("container %s: resolving %s: %w", ctr.GetName(), kv.Key, errEnvName)
 		}
 		if p.client == nil {
 			return nil, nil, fmt.Errorf("container %s: %w", ctr.GetName(), errNotConfigured)
@@ -93,8 +86,8 @@ func (p *nriPlugin) CreateContainer(
 			return nil, nil, fmt.Errorf("container %s: %w", ctr.GetName(), err)
 		}
 
-		adjustment.RemoveEnv(key)
-		adjustment.AddEnv(key, resolved)
+		adjustment.RemoveEnv(kv.Key)
+		adjustment.AddEnv(kv.Key, resolved)
 	}
 
 	if len(adjustment.Env) > 0 {
@@ -109,7 +102,7 @@ func (p *nriPlugin) resolve(ctx context.Context, name string) (string, error) {
 		return "", fmt.Errorf("invalid se://%s: %w", name, err)
 	}
 
-	// The runtime's request deadline bounds this call: a stuck daemon fails at that deadline.
+	// Bounded only by the runtime's request deadline.
 	envelopes, err := p.client.GetSecrets(ctx, pattern)
 	if err != nil {
 		return "", fmt.Errorf("resolving se://%s: %w", name, err)
@@ -131,7 +124,7 @@ func standaloneSocketPath(uid uint32) string {
 	return fmt.Sprintf("@docker-secrets-engine/%d/daemon.sock", uid)
 }
 
-// configUID returns the uid whose daemon resolves se:// values: its own when none is given; other keys are errors.
+// configUID returns the configured uid, defaulting to this user's.
 func configUID(cfg string) (uint32, error) {
 	if strings.TrimSpace(cfg) == "" {
 		return daemon.OwnUID(), nil
@@ -141,7 +134,7 @@ func configUID(cfg string) (uint32, error) {
 	}
 	dec := yaml.NewDecoder(strings.NewReader(cfg))
 	dec.KnownFields(true)
-	// io.EOF: the file holds only comments, which is no config at all.
+	// io.EOF: a config of only comments is empty.
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return 0, fmt.Errorf("parse NRI plugin config: %w", err)
 	}
@@ -157,7 +150,7 @@ func runNRIPlugin() {
 	p := &nriPlugin{}
 	opts := []stub.Option{
 		stub.WithOnClose(p.onClose),
-		// Fail closed on timeout/conn errors; stay registered (nothing restarts us).
+		// Fail closed on timeout/conn errors; stay registered.
 		stub.WithFailurePolicy(&api.FailurePolicy{FailRequest: true, KeepConnected: true}),
 	}
 

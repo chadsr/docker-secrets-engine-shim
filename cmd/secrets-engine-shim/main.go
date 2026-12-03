@@ -1,5 +1,4 @@
-// Command docker-secrets-engine-shim is a multicall binary:
-// the daemon, the docker-pass CLI plugin, and the dockerd NRI plugin.
+// Command docker-secrets-engine-shim is a multicall binary: daemon, docker-pass, NRI plugin.
 package main
 
 import (
@@ -11,7 +10,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Overwritten at build by -ldflags -X (Makefile); the defaults are what go build and go test see.
+// Set by -ldflags -X in the Makefile.
 var (
 	version = "v0.0.0"
 	commit  = "unknown"
@@ -42,7 +41,7 @@ func main() {
 }
 
 func dispatch(name string) func() {
-	// The last extension is dropped, so a copy like docker-pass.bak keeps its role.
+	// A copy like docker-pass.bak keeps its role.
 	name = strings.TrimSuffix(name, filepath.Ext(name))
 	switch name {
 	case cmdDockerPass, cmdPass:

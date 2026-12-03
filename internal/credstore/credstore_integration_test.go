@@ -25,13 +25,13 @@ import (
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
 )
 
-// The helpers' mains are just credentials.Serve(x{}), so this binary can stand in for them.
+// The helpers' mains are just credentials.Serve(x{}); this binary can stand in.
 func init() {
 	realHelpers["pass"] = passhelper.Pass{}
 	realHelpers["secretservice"] = secretservice.Secretservice{}
 }
 
-// backend is one real credential helper and the environment it runs with.
+// backend is a real credential helper and its environment.
 type backend struct {
 	t      *testing.T
 	name   string
@@ -40,7 +40,7 @@ type backend struct {
 	store  secrets.Store
 }
 
-// newWithEnv runs the helper with the given environment, so tests can keep a real helper off the user's stores.
+// newWithEnv runs the helper with the given environment.
 func newWithEnv(helper string, env []string) secrets.Store {
 	return &credStore{helper: helper, env: env}
 }
@@ -73,13 +73,13 @@ func newBackend(t *testing.T, name string) *backend {
 	} else {
 		b.setupSecretservice(home)
 	}
-	// The store takes the final environment: the secretservice backend adds its bus address during setup.
+	// The store takes the final environment: secretservice adds its bus address.
 	b.store = newWithEnv(b.helper, b.env)
 	b.waitReady()
 	return b
 }
 
-// needTools skips locally when a backend's tools are missing, but fails on CI.
+// needTools skips locally when tools are missing, but fails on CI.
 func needTools(t *testing.T, names ...string) {
 	t.Helper()
 	for _, name := range names {
@@ -92,7 +92,7 @@ func needTools(t *testing.T, names ...string) {
 	}
 }
 
-// rawProgram runs the helper with only the backend's allowlisted environment, bypassing the store.
+// rawProgram runs the helper with only the allowlisted environment.
 func (b *backend) rawProgram(args ...string) client.Program {
 	cmd := helperCommand(b.t.Context(), b.helper, args)
 	cmd.Env = b.env
@@ -100,7 +100,7 @@ func (b *backend) rawProgram(args ...string) client.Program {
 	return shellProgram{cmd}
 }
 
-// run executes a backend tool with the allowlisted environment and returns its output.
+// run executes a backend tool with the allowlisted environment.
 func (b *backend) run(name string, args ...string) string {
 	b.t.Helper()
 	cmd := helperCommand(b.t.Context(), name, args)
@@ -116,14 +116,14 @@ func (b *backend) setupPass(home string) {
 	require.NoError(t, os.MkdirAll(gnupg, 0o700))
 	b.env = append(b.env, "GNUPGHOME="+gnupg, "PASSWORD_STORE_DIR="+filepath.Join(home, "password-store"))
 
-	// Refuse to touch anything unless GnuPG resolves to the temporary home.
+	// Refuse to run unless GnuPG resolves to the temporary home.
 	got, err := filepath.EvalSymlinks(strings.TrimSpace(b.run("gpgconf", "--list-dirs", "homedir")))
 	require.NoError(t, err)
 	want, err := filepath.EvalSymlinks(gnupg)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 
-	// gpg-agent outlives the test, and t.Context() is canceled by cleanup time.
+	// gpg-agent outlives t.Context(), which cleanup cancels.
 	t.Cleanup(func() {
 		cmd := exec.Command("gpgconf", "--kill", "all")
 		cmd.Env = b.env
@@ -144,8 +144,8 @@ func fingerprint(listSecretKeys string) string {
 	return ""
 }
 
-// sessionBusConf is a session bus with nothing to activate: a call before the keyring owns its name
-// must fail, not start a second one that never gets the unlock password.
+// sessionBusConf is a session bus with nothing to activate: an early call must fail,
+// not start a second keyring daemon without the unlock password.
 const sessionBusConf = `<busconfig>
 	<type>session</type>
 	<listen>unix:tmpdir=/tmp</listen>
@@ -186,7 +186,7 @@ func (b *backend) setupSecretservice(home string) {
 	// Set first, so no child falls back to the user's session bus.
 	b.env = append(b.env, "DBUS_SESSION_BUS_ADDRESS="+strings.TrimSpace(address))
 
-	// gnome-keyring < 51 doesn't export a keyring --unlock creates; a restart does.
+	// gnome-keyring < 51 needs a restart to export a keyring --unlock created.
 	first := b.startKeyring()
 	b.waitReady()
 	require.NoError(t, first.Process.Kill())
@@ -272,7 +272,7 @@ func conformance(t *testing.T, b *backend) {
 		require.NoError(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("kept"))))
 		assert.ErrorIs(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue(nil)), secrets.ErrEmptySecret)
 		assert.ErrorIs(t, b.store.Upsert(ctx, id(t, "empty"), pass.NewPassValue(nil)), secrets.ErrEmptySecret)
-		// JSON would corrupt one, a keyring would truncate the other: helpers cannot store raw bytes.
+		// Helpers cannot store raw bytes: JSON corrupts, keyrings truncate.
 		assert.Error(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("\xff"))))
 		assert.Error(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("a\x00b"))))
 		assert.Equal(t, "kept", get(t, "empty"))
@@ -314,7 +314,7 @@ func conformance(t *testing.T, b *backend) {
 	})
 
 	t.Run("OversizedWriteKeepsExistingSecret", func(t *testing.T) {
-		// Helpers reject ~64 KiB input: the write must fail and leave the old value.
+		// Helpers reject ~64 KiB input: the old value must survive.
 		require.NoError(t, b.store.Save(ctx, id(t, "big"), pass.NewPassValue([]byte("old"))))
 		assert.Error(t, b.store.Save(ctx, id(t, "big"), pass.NewPassValue([]byte(strings.Repeat("a", 70_000)))))
 		assert.Equal(t, "old", get(t, "big"))

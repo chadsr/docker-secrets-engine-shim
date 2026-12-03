@@ -36,7 +36,7 @@ func TestCheckDaemonPeer(t *testing.T) {
 	assert.NoError(t, checkDaemonPeer(context.Background(), missing, uid), "nobody listening is for the SDK to report")
 }
 
-// Every command that dials the daemon refuses a listener of another uid: a foreign one would learn secret names.
+// Every command dialing the daemon refuses a foreign listener.
 func TestPassCommandsCheckPeer(t *testing.T) {
 	_, socketPath := testDaemon(t)
 	root := newPassRoot(socketPath, daemon.OwnUID()+1)
@@ -53,7 +53,7 @@ func TestPassCommandsCheckPeer(t *testing.T) {
 	assert.ErrorIs(t, err, daemon.ErrUntrustedPeer)
 }
 
-// The plugins commands reach only this test's daemon: ls lists the pass plugin, and enable and disable are refused.
+// ls lists the pass plugin; enable and disable are refused.
 func TestPluginsCommands(t *testing.T) {
 	_, socketPath := testDaemon(t)
 	root := newPassRoot(socketPath, daemon.OwnUID())
@@ -89,8 +89,8 @@ func TestPassInterrupted(t *testing.T) {
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	require.NoError(t, cmd.Start())
 
-	// The handler is in place before any command runs, so a started helper proves it.
-	// Go forks from an arbitrary thread, so every thread's children file counts.
+	// A started helper proves the signal handler is installed.
+	// Go forks from any thread: check every thread's children file.
 	children := fmt.Sprintf("/proc/%d/task/*/children", cmd.Process.Pid)
 	require.Eventually(t, func() bool {
 		files, _ := filepath.Glob(children)
@@ -114,7 +114,7 @@ type passStep struct {
 	name       string
 	args       []string
 	stdin      string
-	absent     string // ID that must not be in the store first: rm only skips the daemon while it is missing
+	absent     string // ID that must not be in the store beforehand
 	rc         int
 	out        string   // exact stdout
 	outHas     string   // substring of stdout, for multi-line output
@@ -129,7 +129,7 @@ func passCommand(bin string, args []string) *exec.Cmd {
 	return cmd
 }
 
-// runPassSteps re-execs this test binary as `docker-pass` with each step's arguments.
+// runPassSteps re-execs this test binary as `docker-pass` for each step.
 func runPassSteps(t *testing.T, env []string, steps []passStep) {
 	t.Helper()
 	testBin, err := os.Executable()
@@ -179,10 +179,10 @@ func envValue(env []string, name string) string {
 	return ""
 }
 
-// passTestEnv is a home with a fake helper on PATH and a Docker config that names it.
+// passTestEnv points PATH and the Docker config at the fake helper.
 func passTestEnv(t *testing.T) (env []string, dockerConfig string) {
 	t.Helper()
-	// Both the CLI and the fake helper are this test binary, re-exec'd.
+	// CLI and fake helper are both this test binary, re-exec'd.
 	testBin, err := os.Executable()
 	require.NoError(t, err)
 	bin := filepath.Join(t.TempDir(), "bin")
@@ -204,7 +204,6 @@ func passTestEnv(t *testing.T) (env []string, dockerConfig string) {
 }
 
 // TestDockerPassStoreCommands pins the output of the store-only commands.
-// Daemon-dependent commands are left out: they would send the real daemon requests.
 func TestDockerPassStoreCommands(t *testing.T) {
 	env, dockerConfig := passTestEnv(t)
 	// Steps share one store and run in order.
@@ -213,14 +212,14 @@ func TestDockerPassStoreCommands(t *testing.T) {
 		{name: "get", args: []string{"get", "a"}, rc: 0, out: "ID: a\nValue: **********\n"},
 		{name: "set overwrites without force", args: []string{"set", "a=c"}, rc: 0},
 		{name: "set empty", args: []string{"set", "e="}, rc: 1, err: "secret value must not be empty\n"},
-		// The helper protocol is JSON, which would corrupt such a value instead of failing.
+		// JSON would corrupt such a value instead of failing.
 		{
 			name: "set invalid utf8", args: []string{"set", "u"}, stdin: "\xff", rc: 1,
-			err: "secret value must be valid UTF-8 without NUL: credential helpers cannot store raw bytes\n",
+			err: "secret value must be valid UTF-8 without NUL bytes\n",
 		},
 		{
 			name: "set nul", args: []string{"set", "n"}, stdin: "a\x00b", rc: 1,
-			err: "secret value must be valid UTF-8 without NUL: credential helpers cannot store raw bytes\n",
+			err: "secret value must be valid UTF-8 without NUL bytes\n",
 		},
 		{name: "set empty stdin", args: []string{"set", "novalue"}, rc: 1, err: "secret value must not be empty\n"},
 		{
@@ -248,8 +247,11 @@ func TestDockerPassStoreCommands(t *testing.T) {
 		// The docker CLI forwards its own options ahead of `pass`.
 		{
 			name: "docker options before pass",
-			args: []string{"--config=" + dockerConfig, "-D", "-l", "debug", "-c", "x", "-H", "tcp://x", "--tls", "pass", "ls"},
-			rc:   0, out: "a\nlocalhost:5000/x\np1\np2\np5\n",
+			args: []string{
+				"--config=" + dockerConfig, "-D", "-l", "debug", "-c", "x", "-H", "tcp://x", "--tls", "--tlsverify",
+				"--tlscacert", "ca.pem", "--tlscert", "cert.pem", "--tlskey", "key.pem", "pass", "ls",
+			},
+			rc: 0, out: "a\nlocalhost:5000/x\np1\np2\np5\n",
 		},
 		{
 			name: "unknown docker option", args: []string{"--bogus", "ls"}, rc: 125,
@@ -258,7 +260,7 @@ func TestDockerPassStoreCommands(t *testing.T) {
 		{
 			name: "help before pass", args: []string{"--help", "pass", "ls"}, rc: 0, outHas: "Usage:\n  docker pass ls",
 		},
-		// Behind `--`, an appended --help would be an argument to rm; the next step proves `a` survived.
+		// Behind `--`, an appended --help would be an argument to rm.
 		{
 			name: "help before pass and --", args: []string{"--help", "pass", "rm", "--", "a"}, rc: 0,
 			outHas: "Usage:\n  docker pass rm",
@@ -270,18 +272,19 @@ func TestDockerPassStoreCommands(t *testing.T) {
 		},
 		{
 			name: "plugin metadata", args: []string{"docker-cli-plugin-metadata"}, rc: 0,
-			outHas: `"ShortDescription":"Docker Pass Secrets Manager Plugin (unofficial shim)"`,
+			out: "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"secrets-engine-shim\",\"Version\":\"v0.0.0\"," +
+				"\"ShortDescription\":\"Docker Pass Secrets Manager Plugin (unofficial shim)\"}\n",
 		},
 		// Helpers cannot store metadata, so the shim rejects it.
 		{
 			name: "set with metadata flag", args: []string{"set", "a=b", "--metadata", "k=v"}, rc: 1,
-			err: "metadata is not supported: credential helpers cannot store it\n",
+			err: "metadata is not supported by credential helpers\n",
 		},
 		{
 			name: "set with JSON metadata", args: []string{"set", "p6"}, stdin: `{"secret":"v","metadata":{"k":"v"}}`, rc: 1,
-			err: "metadata is not supported: credential helpers cannot store it\n",
+			err: "metadata is not supported by credential helpers\n",
 		},
-		// An unknown command prints the help; a flag error exits 125 with usage.
+		// An unknown command prints help; a flag error exits 125.
 		{
 			name: "unknown command", args: []string{"bogus"}, rc: 0,
 			outHas: "Usage:\n  docker pass [flags]\n  docker pass [command]",
@@ -295,7 +298,7 @@ func TestDockerPassStoreCommands(t *testing.T) {
 			name: "flag error on root", args: []string{"--bogus"}, rc: 125,
 			err: "unknown flag: --bogus\n\nUsage:  docker pass\n\nRun 'docker pass --help' for more information\n",
 		},
-		// The SDK's help text describes its keychain, binary values, metadata and Docker Desktop.
+		// None of the SDK's help text survives.
 		{
 			name: "set help", args: []string{"set", "--help"}, rc: 0, outHas: "Usage:",
 			outWithout: []string{"metadata", "keychain", "binary"},
@@ -313,7 +316,7 @@ func TestDockerPassStoreCommands(t *testing.T) {
 	runPassSteps(t, env, steps)
 }
 
-// `--config` selects the directory that names credsStore, as it does for the docker CLI.
+// `--config` picks the directory holding credsStore, as for docker.
 func TestDockerPassConfigOption(t *testing.T) {
 	env, dockerConfig := passTestEnv(t)
 	noConfig := t.TempDir()

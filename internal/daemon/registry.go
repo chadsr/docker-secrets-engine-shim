@@ -15,7 +15,7 @@ type PluginEntry struct {
 	Handler resolverv1rpc.ResolverServiceHandler
 }
 
-// Registry holds the registered plugins; it is safe for concurrent use.
+// Registry holds the registered plugins; safe for concurrent use.
 type Registry struct {
 	mu      sync.RWMutex
 	plugins map[string]PluginEntry

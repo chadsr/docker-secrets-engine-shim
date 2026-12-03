@@ -16,6 +16,7 @@ import (
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore"
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
+	"github.com/docker/cli/cli-plugins/metadata"
 	"github.com/docker/secrets-engine/client"
 	apiconfig "github.com/docker/secrets-engine/client/config"
 	"github.com/docker/secrets-engine/plugins/pass/commands"
@@ -23,17 +24,10 @@ import (
 	"github.com/spf13/pflag"
 )
 
-type pluginMetadata struct {
-	SchemaVersion    string `json:"SchemaVersion"`
-	Vendor           string `json:"Vendor"`
-	Version          string `json:"Version"`
-	ShortDescription string `json:"ShortDescription"`
-}
-
 func runDockerPass() {
 	args := os.Args[1:]
-	if len(args) >= 1 && args[0] == "docker-cli-plugin-metadata" {
-		_ = json.NewEncoder(os.Stdout).Encode(pluginMetadata{
+	if len(args) >= 1 && args[0] == metadata.MetadataSubcommandName {
+		_ = json.NewEncoder(os.Stdout).Encode(metadata.Metadata{
 			SchemaVersion:    "0.1.0",
 			Vendor:           engineName,
 			Version:          version,
@@ -52,19 +46,19 @@ func runDockerPass() {
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		interrupted.Store(128 + int64((<-sigs).(syscall.Signal)))
-		// Back to the default after the first signal, so a second one kills us.
+		// After signal.Stop, a second signal kills us.
 		signal.Stop(sigs)
 		cancel()
 	}()
 	ctx = commands.WithStore(ctx, store)
 
-	// The SDK defaults to Docker Desktop's socket; ours is the daemon's abstract one.
+	// The SDK defaults to Docker Desktop's socket.
 	root := newPassRoot(apiconfig.StandaloneSocketPath(), daemon.OwnUID())
 	root.SetArgs(args)
 	if err := root.ExecuteContext(ctx); err != nil {
 		var childErr *commands.ExitCodeError
 		if errors.As(err, &childErr) {
-			// A failed or interrupted run child has already printed its errors.
+			// The run child already printed its errors.
 			os.Exit(exitCode(err))
 		}
 		// An interrupt exits 128 + the signal, printing nothing.
@@ -76,8 +70,7 @@ func runDockerPass() {
 	}
 }
 
-// newPassRoot builds the `docker pass` commands, which trust the daemon at socketPath only when it runs as uid.
-// The abstract name can be bound by another user, so every command that dials it checks the listener first.
+// newPassRoot builds the `docker pass` commands.
 func newPassRoot(socketPath string, uid uint32) *cobra.Command {
 	root := &cobra.Command{
 		Use:               "pass",
@@ -85,7 +78,7 @@ func newPassRoot(socketPath string, uid uint32) *cobra.Command {
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
-		// The display name puts "docker pass" in usage lines and command paths.
+		// Usage lines and command paths say "docker pass".
 		Annotations: map[string]string{cobra.CommandDisplayNameAnnotation: "docker pass"},
 		// An unknown command prints the help and exits 0.
 		Args: cobra.ArbitraryArgs,
@@ -108,6 +101,7 @@ func newPassRoot(socketPath string, uid uint32) *cobra.Command {
 		mustCommand(commands.GetCommand(socket...)),
 		mustCommand(commands.RmCommand(socket...))
 	run := mustCommand(commands.RunCommand(socket...))
+	// Refuse a listener of another uid.
 	for _, c := range []*cobra.Command{set, get, rm, run} {
 		c.PreRunE = func(cmd *cobra.Command, _ []string) error {
 			return checkDaemonPeer(cmd.Context(), socketPath, uid)
@@ -122,7 +116,7 @@ func newPassRoot(socketPath string, uid uint32) *cobra.Command {
 		commands.VersionCommand(commands.VersionInfo{Version: version, Commit: commit}),
 		pluginsCommand(socketPath, uid),
 	)
-	// The SDK's help text describes its keychain, binary values, metadata and Docker Desktop: none apply here.
+	// The SDK's help text describes features the shim lacks.
 	short := map[string]string{"get": "Get a secret", "ls": "List secrets", "rm": "Remove secrets"}
 	for _, c := range root.Commands() {
 		c.Long, c.Example = "", ""
@@ -136,9 +130,9 @@ func newPassRoot(socketPath string, uid uint32) *cobra.Command {
 	return root
 }
 
-// dockerArgs consumes the docker CLI's global options ahead of `pass`; `--config` comes back as a directory for the
-// store, not as DOCKER_CONFIG, which `run`'s child would inherit.
-// The list mirrors docker/cli `cli/flags/options.go` by hand: importing it would pull in the docker client.
+// dockerArgs consumes docker's global options ahead of `pass`.
+// --config is returned, not exported: `run`'s child would inherit it.
+// Mirrors docker/cli `cli/flags/options.go`, which imports the docker client.
 func dockerArgs(args []string) ([]string, string) {
 	global := pflag.NewFlagSet("docker", pflag.ContinueOnError)
 	global.SetInterspersed(false)
@@ -165,7 +159,7 @@ func dockerArgs(args []string) ([]string, string) {
 	}
 	rest := global.Args()
 	if help, _ := global.GetBool("help"); help {
-		// Ahead of any `--`: behind one, `rm -- NAME --help` would delete NAME.
+		// Behind a `--`, --help would be an argument to rm.
 		i := slices.Index(rest, "--")
 		if i < 0 {
 			i = len(rest)
@@ -175,7 +169,7 @@ func dockerArgs(args []string) ([]string, string) {
 	return rest, configDir
 }
 
-// stripPass drops the `pass` token the docker CLI forwards, also in its `__complete` calls.
+// stripPass drops the forwarded `pass` token.
 func stripPass(args []string) []string {
 	if len(args) == 0 {
 		return args
@@ -190,7 +184,7 @@ func stripPass(args []string) []string {
 	return args
 }
 
-// exitCode returns 125 for a flag error, the child's status for a failed `run`, else 1.
+// exitCode returns 125 for a flag error, the child's status, else 1.
 func exitCode(err error) int {
 	var flagErr flagError
 	var childErr *commands.ExitCodeError
@@ -206,15 +200,15 @@ func exitCode(err error) int {
 // flagError marks a flag error, which exits 125.
 type flagError struct{ error }
 
-// flagUsage adds the usage line and the help hint to a flag error.
+// flagUsage appends usage and a help hint.
 func flagUsage(err error, usage, path string) error {
 	return flagError{fmt.Errorf("%w\n\nUsage:  %s\n\nRun '%s --help' for more information", err, usage, path)}
 }
 
-// peerCheckTimeout keeps a daemon that stopped accepting from hanging commands that need none.
+// peerCheckTimeout bounds the peer check.
 const peerCheckTimeout = time.Second
 
-// checkDaemonPeer fails only on a foreign listener: an unreachable daemon is the SDK's error to report.
+// Only a foreign listener is an error here.
 func checkDaemonPeer(ctx context.Context, socketPath string, uid uint32) error {
 	ctx, cancel := context.WithTimeout(ctx, peerCheckTimeout)
 	defer cancel()
@@ -235,7 +229,7 @@ func mustCommand(cmd *cobra.Command, err error) *cobra.Command {
 	return cmd
 }
 
-// pluginManagement returns the management client on the daemon's socket, trusted only when it runs as uid.
+// pluginManagement returns the management client, with the peer check.
 func pluginManagement(socketPath string, uid uint32) (client.PluginManagement, error) {
 	c, err := client.New(client.WithDialContext(dialDaemon(uid, socketPath)))
 	if err != nil {

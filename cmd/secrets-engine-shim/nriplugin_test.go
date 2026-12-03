@@ -44,12 +44,12 @@ func TestStandaloneSocketPath(t *testing.T) {
 	assert.Equal(t, "@docker-secrets-engine/1000/daemon.sock", standaloneSocketPath(1000))
 }
 
-// The plugin computes the socket path itself; it must stay equal to the SDK's, which the daemon binds.
+// Must equal the SDK's path, which the daemon binds.
 func TestStandaloneSocketPathMatchesSDK(t *testing.T) {
 	assert.Equal(t, seapi.StandaloneSocketPath(), standaloneSocketPath(daemon.OwnUID()))
 }
 
-// Configure never fails: an unusable config leaves the plugin registered but unconfigured.
+// Configure never fails: a bad config leaves the plugin unconfigured.
 func TestConfigure(t *testing.T) {
 	t.Run("uid from the config", func(t *testing.T) {
 		p := &nriPlugin{}
@@ -84,14 +84,14 @@ func TestDialDaemon(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, commit, v.CommitHash)
 
-	// A daemon served by another user is refused before any request is sent.
+	// A foreign listener is refused before any request is sent.
 	client, err = seclient.New(seclient.WithDialContext(dialDaemon(uid+1, socketPath)))
 	require.NoError(t, err)
 	_, err = client.Version(t.Context())
 	assert.ErrorIs(t, err, daemon.ErrUntrustedPeer)
 }
 
-// The drop-in file is YAML: its parser decides what a uid is.
+// YAML parsing decides what a uid is.
 func TestConfigUID(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -234,16 +234,24 @@ func TestCreateContainer(t *testing.T) {
 		assert.Empty(t, adj.Env)
 	})
 
-	t.Run("variable name the runtime cannot set fails closed", func(t *testing.T) {
+	// dockerd and `docker pass run` accept any non-empty name.
+	t.Run("any variable name resolves", func(t *testing.T) {
 		p := &nriPlugin{client: resolvingClient(map[string]string{"a": "1"})}
-		for _, key := range []string{"FOO-BAR", "A(1)", "A B"} {
-			_, _, err := p.CreateContainer(t.Context(), nil, &api.Container{Name: "test", Env: []string{key + "=se://a"}})
-			assert.ErrorIs(t, err, errEnvName)
+		for _, key := range []string{"FOO-BAR", "A(1)", "A B", "A.B"} {
+			added, removed := adjustments(t, create(t, p, []string{key + "=se://a"}))
+			assert.Equal(t, map[string]string{key: "1"}, added, key)
+			assert.Equal(t, map[string]bool{key: true}, removed, key)
 		}
-		// A dot is allowed.
-		adj := create(t, p, []string{"A.B=se://a"})
-		added, _ := adjustments(t, adj)
-		assert.Equal(t, map[string]string{"A.B": "1"}, added)
+	})
+
+	// NRI takes a leading dash as removal.
+	t.Run("name starting with a dash fails closed", func(t *testing.T) {
+		p := &nriPlugin{client: resolvingClient(map[string]string{"a": "1"})}
+		ctr := &api.Container{Name: "test", Env: []string{"FOO=plain", "-FOO=se://a"}}
+		_, _, err := p.CreateContainer(t.Context(), nil, ctr)
+		assert.ErrorIs(t, err, errEnvName)
+		// A plain value under that name is left alone.
+		assert.Empty(t, create(t, p, []string{"-FOO=plain"}).Env)
 	})
 
 	t.Run("resolution error fails container creation", func(t *testing.T) {

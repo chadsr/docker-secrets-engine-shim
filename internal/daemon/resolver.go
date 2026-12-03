@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"time"
 
 	clientresolver "github.com/docker/secrets-engine/client/api/resolver"
 	rpc "github.com/docker/secrets-engine/plugin/rpc"
@@ -19,8 +18,6 @@ import (
 type DaemonResolver struct {
 	Registry *Registry
 	Logger   *logrus.Entry
-	// RequestTimeout bounds each call into a plugin; zero leaves only the caller's deadline.
-	RequestTimeout time.Duration
 }
 
 // GetSecrets resolves the pattern and returns the envelopes sorted by ID.
@@ -46,14 +43,12 @@ func (d *DaemonResolver) getSecrets(
 		return nil, rpc.NewError(rpc.CodeNotFound, fmt.Errorf("no plugin registered for pattern %q", patternStr))
 	}
 
-	ctx, cancel := d.withTimeout(ctx)
-	defer cancel()
-
+	// No timeout: a helper may prompt.
 	resp, err := entry.Handler.GetSecrets(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	// The plugin iterates a map, so without sorting "first match" is random.
+	// The plugin iterates a map; sort so "first match" is stable.
 	slices.SortFunc(resp.GetEnvelopes(), func(a, b *resolverv1.GetSecretsResponse_Envelope) int {
 		return cmp.Compare(a.GetId(), b.GetId())
 	})
@@ -75,15 +70,7 @@ func (d *DaemonResolver) logResolve(pattern string, err error) {
 	entry.Info("resolve")
 }
 
-// withTimeout applies RequestTimeout when set; a helper may prompt, so zero leaves the caller's deadline.
-func (d *DaemonResolver) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
-	if d.RequestTimeout > 0 {
-		return context.WithTimeout(ctx, d.RequestTimeout)
-	}
-	return context.WithCancel(ctx)
-}
-
-// allowAllAuthorizer allows everything: the shim has no identity provider to consult.
+// allowAllAuthorizer allows everything: the shim has no identity provider.
 type allowAllAuthorizer struct {
 	logger *logrus.Entry
 }
