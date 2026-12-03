@@ -144,11 +144,28 @@ func fingerprint(listSecretKeys string) string {
 	return ""
 }
 
+// sessionBusConf is a session bus with nothing to activate: a call before the keyring owns its name
+// must fail, not start a second one that never gets the unlock password.
+const sessionBusConf = `<busconfig>
+	<type>session</type>
+	<listen>unix:tmpdir=/tmp</listen>
+	<auth>EXTERNAL</auth>
+	<policy context="default">
+		<allow send_destination="*"/>
+		<allow receive_sender="*"/>
+		<allow own="*"/>
+	</policy>
+</busconfig>
+`
+
 func (b *backend) setupSecretservice(home string) {
 	t := b.t
 	b.env = append(b.env, "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"))
 
-	bus := exec.CommandContext(t.Context(), "dbus-daemon", "--session", "--nofork", "--nopidfile", "--print-address")
+	conf := filepath.Join(home, "bus.conf")
+	require.NoError(t, os.WriteFile(conf, []byte(sessionBusConf), 0o600))
+	busArgs := []string{"--config-file=" + conf, "--nofork", "--nopidfile", "--print-address"}
+	bus := helperCommand(t.Context(), "dbus-daemon", busArgs)
 	bus.Env = b.env
 	bus.Stderr = os.Stderr
 	stdout, err := bus.StdoutPipe()
@@ -175,6 +192,7 @@ func (b *backend) setupSecretservice(home string) {
 	require.NoError(t, first.Process.Kill())
 	_ = first.Wait()
 	b.startKeyring()
+	b.waitReady()
 }
 
 func (b *backend) startKeyring() *exec.Cmd {
