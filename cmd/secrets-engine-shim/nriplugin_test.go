@@ -59,7 +59,7 @@ func TestConfigure(t *testing.T) {
 		assert.NotNil(t, p.client)
 	})
 
-	t.Run("no uid is root's daemon", func(t *testing.T) {
+	t.Run("no uid is the plugin's own", func(t *testing.T) {
 		p := &nriPlugin{}
 		_, err := p.Configure(t.Context(), "{}", "docker", "1.0")
 		require.NoError(t, err)
@@ -109,7 +109,7 @@ func TestConfigUID(t *testing.T) {
 		{"no value is the plugin's own", "uid:\n", daemon.OwnUID(), false},
 		{"empty is the plugin's own", "", daemon.OwnUID(), false},
 		{"blank is the plugin's own", " \n", daemon.OwnUID(), false},
-		{"comment only", "# nothing\n", 0, true},
+		{"comment only", "# nothing\n", daemon.OwnUID(), false},
 		{"no space after the colon", "uid:1000", 0, true},
 		{"quoted", "uid: \"1000\"\n", 0, true},
 		{"integral float", "uid: 1000.0\n", 1000, false},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
@@ -140,7 +141,8 @@ func configUID(cfg string) (uint32, error) {
 	}
 	dec := yaml.NewDecoder(strings.NewReader(cfg))
 	dec.KnownFields(true)
-	if err := dec.Decode(&c); err != nil {
+	// io.EOF: the file holds only comments, which is no config at all.
+	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return 0, fmt.Errorf("parse NRI plugin config: %w", err)
 	}
 	if c.UID == nil {
