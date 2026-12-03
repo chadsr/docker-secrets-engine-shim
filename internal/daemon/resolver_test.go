@@ -76,6 +76,14 @@ func TestDaemonResolver_GetSecrets_waits_for_the_callers_deadline(t *testing.T) 
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
+// Zero RequestTimeout adds no deadline of its own: a helper may prompt.
+func TestDaemonResolver_withTimeout_without_RequestTimeout(t *testing.T) {
+	ctx, cancel := (&DaemonResolver{}).withTimeout(t.Context())
+	defer cancel()
+	_, hasDeadline := ctx.Deadline()
+	assert.False(t, hasDeadline)
+}
+
 // hangingService stands in for a plugin blocked on a credential helper.
 type hangingService struct{}
 
