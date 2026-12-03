@@ -4,16 +4,15 @@
 [![codecov](https://codecov.io/gh/chadsr/docker-secrets-engine-shim/graph/badge.svg?token=5YTGXDVVJD)](https://codecov.io/gh/chadsr/docker-secrets-engine-shim)
 [![Dependabot](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/dependabot/dependabot-updates/badge.svg)](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/dependabot/dependabot-updates)
 
-An open-source stand-in for Docker's [secrets engine](https://github.com/docker/secrets-engine) on Docker Engine,
+An open-source stand-in for Docker's [secrets engine](https://github.com/docker/secrets-engine),
 built on the official SDK.
-Secrets are referenced as `se://NAME`, which keeps secret literals out of Compose files, `.env` files and shell history.
+Secrets are referenced by `se://NAME`, which keeps secret literals out of Compose files, `.env` files and shell history.
 
 ## Prerequisites
 
 - Linux with Docker Engine 29.2+ in rootful mode
 - A credential helper from [docker-credential-helpers](https://github.com/docker/docker-credential-helpers),
-  set as `credsStore` in `~/.docker/config.json` as for `docker login`: `pass`
-  (works headless with a passphrase-less GPG key) or `secretservice`
+  set as `credsStore` in `~/.docker/config.json`.
 
 ## Install
 
@@ -44,11 +43,11 @@ sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/lib/docker/nri-plugins/10-s
 ### Enable se:// resolution in containers
 
 Add `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}` to `/etc/docker/daemon.json` by hand
-(create the file if missing, back it up if not), then:
+(create the file if needed), then:
 
 ```bash
 sudo install -d /etc/docker/nri/conf.d
-# The uid selects the store, and 0 is root's: run this from your own shell, not a root shell.
+# Run this from your own shell, not root
 echo "uid: ${SUDO_UID:-$(id -u)}" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf
 sudo dockerd --validate --config-file=/etc/docker/daemon.json
 sudo systemctl restart docker   # stops the running containers
@@ -59,11 +58,10 @@ sudo systemctl restart docker   # stops the running containers
 Remove `nri-opts` from `/etc/docker/daemon.json`, then:
 
 ```bash
-systemctl --user disable --now docker-secrets-engine-shim   # only when it runs as a user service
+systemctl --user disable --now docker-secrets-engine-shim
 rm -f ~/.config/systemd/user/docker-secrets-engine-shim.service && systemctl --user daemon-reload
 sudo rm -f /etc/docker/nri/conf.d/10-secrets-engine.conf /usr/lib/docker/nri-plugins/10-secrets-engine
-sudo dockerd --validate --config-file=/etc/docker/daemon.json
-sudo systemctl restart docker   # stops the running containers
+sudo systemctl restart docker
 sudo rm -f /usr/bin/docker-secrets-engine-shim /usr/share/licenses/docker-secrets-engine-shim/LICENSE
 rm -f ~/.docker/cli-plugins/docker-pass
 rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}"/docker-secrets-engine
@@ -82,9 +80,6 @@ printf '%s' 's3cr3t' | docker pass set mytoken
 docker run --rm -e TOKEN=se://mytoken alpine sh -c 'echo $TOKEN'   # s3cr3t
 TOKEN=se://mytoken docker pass run -- env | grep TOKEN             # without dockerd
 ```
-
-`-e NAME=` stays empty; write `-e NAME=se://NAME`.
-`set id=value` also works, but leaves the value in shell history and the process list.
 
 ```text
 docker pass set id[=value]        set a secret; without =value it reads stdin, or prompts
@@ -115,10 +110,9 @@ Only processes running as you or root can ask the daemon to resolve them.
 
 - Linux Docker Engine only (for now)
 - Secrets are stored by your Docker credential helper
-- No plugins beyond `docker pass` (`docker-auth`, 1Password, CI secrets)
+- No plugins support beyond `docker pass`
 - No support for secret metadata
 - Containers with `se://` won't start while the daemon is down, or NRI is not setup
-- Of several matching secrets, `run` and containers get the one with the lowest ID
 - Secret values must be text (UTF-8)
 - It's open-source
 
@@ -126,6 +120,6 @@ Only processes running as you or root can ask the daemon to resolve them.
 
 ```bash
 make test              # unit tests
-make test-integration  # real pass and secretservice backends; needs pass, gpg, gnome-keyring, dbus and libsecret headers
+make test-integration  # needs pass, gpg, gnome-keyring, dbus and libsecret headers
 hk check --all         # lint and format checks; needs the libsecret headers too
 ```
