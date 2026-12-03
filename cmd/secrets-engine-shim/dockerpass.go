@@ -16,6 +16,7 @@ import (
 
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore"
 	"github.com/chadsr/docker-secrets-engine-shim/internal/daemon"
+	"github.com/docker/cli/cli-plugins/metadata"
 	"github.com/docker/secrets-engine/client"
 	apiconfig "github.com/docker/secrets-engine/client/config"
 	"github.com/docker/secrets-engine/plugins/pass/commands"
@@ -23,17 +24,10 @@ import (
 	"github.com/spf13/pflag"
 )
 
-type pluginMetadata struct {
-	SchemaVersion    string `json:"SchemaVersion"`
-	Vendor           string `json:"Vendor"`
-	Version          string `json:"Version"`
-	ShortDescription string `json:"ShortDescription"`
-}
-
 func runDockerPass() {
 	args := os.Args[1:]
-	if len(args) >= 1 && args[0] == "docker-cli-plugin-metadata" {
-		_ = json.NewEncoder(os.Stdout).Encode(pluginMetadata{
+	if len(args) >= 1 && args[0] == metadata.MetadataSubcommandName {
+		_ = json.NewEncoder(os.Stdout).Encode(metadata.Metadata{
 			SchemaVersion:    "0.1.0",
 			Vendor:           engineName,
 			Version:          version,

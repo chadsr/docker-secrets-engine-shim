@@ -270,7 +270,8 @@ func TestDockerPassStoreCommands(t *testing.T) {
 		},
 		{
 			name: "plugin metadata", args: []string{"docker-cli-plugin-metadata"}, rc: 0,
-			outHas: `"ShortDescription":"Docker Pass Secrets Manager Plugin (unofficial shim)"`,
+			out: "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"secrets-engine-shim\",\"Version\":\"v0.0.0\"," +
+				"\"ShortDescription\":\"Docker Pass Secrets Manager Plugin (unofficial shim)\"}\n",
 		},
 		// Helpers cannot store metadata, so the shim rejects it.
 		{

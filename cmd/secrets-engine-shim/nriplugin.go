@@ -71,18 +71,14 @@ func (p *nriPlugin) CreateContainer(
 ) (*api.ContainerAdjustment, []*api.ContainerUpdate, error) {
 	adjustment := &api.ContainerAdjustment{}
 
-	for _, env := range ctr.GetEnv() {
-		key, val, ok := strings.Cut(env, "=")
-		if !ok {
-			continue
-		}
-		name, found := strings.CutPrefix(val, sePrefix)
+	for _, kv := range api.FromOCIEnv(ctr.GetEnv()) {
+		name, found := strings.CutPrefix(kv.Value, sePrefix)
 		if !found {
 			continue
 		}
 
-		if strings.ContainsAny(key, illegalEnvChars) {
-			return nil, nil, fmt.Errorf("container %s: resolving %s: %w", ctr.GetName(), key, errEnvName)
+		if strings.ContainsAny(kv.Key, illegalEnvChars) {
+			return nil, nil, fmt.Errorf("container %s: resolving %s: %w", ctr.GetName(), kv.Key, errEnvName)
 		}
 		if p.client == nil {
 			return nil, nil, fmt.Errorf("container %s: %w", ctr.GetName(), errNotConfigured)
@@ -93,8 +89,8 @@ func (p *nriPlugin) CreateContainer(
 			return nil, nil, fmt.Errorf("container %s: %w", ctr.GetName(), err)
 		}
 
-		adjustment.RemoveEnv(key)
-		adjustment.AddEnv(key, resolved)
+		adjustment.RemoveEnv(kv.Key)
+		adjustment.AddEnv(kv.Key, resolved)
 	}
 
 	if len(adjustment.Env) > 0 {
