@@ -29,11 +29,10 @@ import (
 
 const notFoundMessage = "credentials not found in native keychain"
 
-// FastExit is the GORACE value that stops re-exec'd test binaries sleeping a second at exit.
+// FastExit stops re-exec'd test binaries sleeping a second at exit.
 const FastExit = "atexit_sleep_ms=0"
 
-// RuntimeEnv returns what a re-exec'd test binary needs: FastExit, and a directory for go test -cover,
-// which warns on stderr without one.
+// RuntimeEnv is what a re-exec'd test binary needs: FastExit and GOCOVERDIR.
 func RuntimeEnv(t testing.TB) []string {
 	return []string{"GORACE=" + FastExit, "GOCOVERDIR=" + t.TempDir()}
 }
@@ -49,7 +48,7 @@ func (e entry) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wire(e))
 }
 
-// Run serves one helper request and returns the process exit code.
+// Run serves one helper request and returns the exit code.
 func Run() int {
 	state := os.Getenv("FAKE_HELPER_STATE")
 	if state == "" {
@@ -175,7 +174,7 @@ func writeJSON(v any) int {
 	return 0
 }
 
-// fork starts a child that keeps this helper's stdout open for ms milliseconds.
+// fork starts a child holding this helper's stdout open for ms.
 func fork(self string, ms int) {
 	child := exec.Command(self)
 	child.Args = append(child.Args, "sleep", strconv.Itoa(ms))

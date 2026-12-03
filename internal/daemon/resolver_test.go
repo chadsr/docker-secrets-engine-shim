@@ -21,7 +21,7 @@ func discardLogger() *logrus.Entry {
 	return l.WithField("component", "daemon-test")
 }
 
-// Clients map the rpc code to their message, so the code is what matters.
+// Clients map the rpc code to their message.
 func TestDaemonResolver_GetSecrets_no_plugins(t *testing.T) {
 	registry := NewRegistry()
 	svc := &DaemonResolver{Registry: registry, Logger: discardLogger()}
@@ -70,7 +70,7 @@ func (hangingService) GetSecrets(
 	return nil, ctx.Err()
 }
 
-// A plugin's store is a map, so its order is random: the daemon must not pass it on.
+// A plugin's store is a map, so its order is random.
 func TestDaemonResolver_GetSecrets_sorted_by_id(t *testing.T) {
 	unsorted := &resolverv1.GetSecretsResponse{}
 	for _, id := range []string{"db/prod", "db/dev", "db/a"} {

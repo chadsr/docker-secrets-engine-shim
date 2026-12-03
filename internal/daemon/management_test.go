@@ -35,7 +35,7 @@ func TestManagementService_ListPlugins_empty(t *testing.T) {
 	assert.Empty(t, resp.GetPlugins())
 }
 
-// Both RPCs answer the same; the code is part of the error text.
+// Both RPCs answer the same, code included.
 func TestManagementService_PluginConfigChanges(t *testing.T) {
 	registry := NewRegistry()
 	registry.Register("docker-pass", "v1.0.0", secrets.MustParsePattern("**"), &mockPluginResolver{})

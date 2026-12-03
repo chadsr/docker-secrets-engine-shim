@@ -32,7 +32,7 @@ func runDaemon() {
 	}
 }
 
-// Parsing runs before daemonMain, so --help and bad flags never touch a socket.
+// Parsing runs before daemonMain, so --help never touches a socket.
 func newDaemonCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:               "docker-secrets-engine-shim",
@@ -59,13 +59,13 @@ func daemonMain() {
 	}
 	registerPassPlugin(logger, srv)
 
-	// The abstract socket is exclusive: bind it first, so a second instance fails before the filesystem one.
+	// The abstract socket is exclusive: bind it first.
 	abstractListener, err := daemon.ListenUnix(abstractSock)
 	if err != nil {
 		logger.WithError(err).Fatal("could not bind abstract socket; is another instance already running?")
 	}
 
-	// Abstract socket: NRI plugin and `docker pass`. Filesystem socket: Docker MCP.
+	// Abstract socket: NRI plugin and `docker pass`. Filesystem: Docker MCP.
 	fsListener, err := daemon.ListenUnix(fsSock)
 	if err != nil {
 		closeListeners(logger, abstractListener)
@@ -97,8 +97,8 @@ func registerPassPlugin(logger *logrus.Entry, srv *daemon.Server) {
 	srv.Registry.Register(cmdDockerPass, version, secrets.MustParsePattern("**"), pluginresolver.NewResolverHandler(pp))
 }
 
-// serveUntilStopped serves both sockets until a signal, then lets running requests finish.
-// An abstract-socket serve error is returned; a filesystem-socket one is only logged.
+// serveUntilStopped serves both sockets until a signal, then drains.
+// A filesystem-socket serve error is only logged.
 func serveUntilStopped(srv *daemon.Server, abstractListener, fsListener net.Listener, sigCh <-chan os.Signal) error {
 	stopped := make(chan struct{})
 	go func() {
@@ -123,7 +123,7 @@ func serveUntilStopped(srv *daemon.Server, abstractListener, fsListener net.List
 	return nil
 }
 
-// closeListeners unlinks the socket files and ends the serve loops; an error means a listener was already closed.
+// closeListeners closes the listeners; an already-closed one is no error.
 func closeListeners(logger *logrus.Entry, listeners ...net.Listener) {
 	for _, l := range listeners {
 		if err := l.Close(); err != nil {
@@ -132,7 +132,7 @@ func closeListeners(logger *logrus.Entry, listeners ...net.Listener) {
 	}
 }
 
-// drain caps graceful shutdown at two seconds, so a hung request cannot stall exit.
+// drain gives running requests two seconds.
 func drain(srv *daemon.Server) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -149,7 +149,7 @@ func serveErr(err error) error {
 	return err
 }
 
-// harden blocks the same-uid paths to secrets in memory: core dumps, ptrace and /proc/<pid>/mem.
+// harden blocks core dumps, ptrace and /proc/<pid>/mem.
 func harden() error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err

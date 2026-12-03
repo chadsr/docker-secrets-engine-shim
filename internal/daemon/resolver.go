@@ -48,7 +48,7 @@ func (d *DaemonResolver) getSecrets(
 	if err != nil {
 		return nil, err
 	}
-	// The plugin iterates a map, so without sorting "first match" is random.
+	// The plugin iterates a map; sort so "first match" is stable.
 	slices.SortFunc(resp.GetEnvelopes(), func(a, b *resolverv1.GetSecretsResponse_Envelope) int {
 		return cmp.Compare(a.GetId(), b.GetId())
 	})
@@ -70,7 +70,7 @@ func (d *DaemonResolver) logResolve(pattern string, err error) {
 	entry.Info("resolve")
 }
 
-// allowAllAuthorizer allows everything: the shim has no identity provider to consult.
+// allowAllAuthorizer allows everything: the shim has no identity provider.
 type allowAllAuthorizer struct {
 	logger *logrus.Entry
 }

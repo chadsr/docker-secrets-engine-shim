@@ -66,7 +66,7 @@ func TestServer_authorize(t *testing.T) {
 	assert.False(t, resp.HasExpiresAt(), "never-expiring decision must omit the timestamp")
 }
 
-// The plugin is called in-process: registering its handler is all it takes to resolve through the daemon.
+// Registering the plugin's handler is all it takes.
 func TestServer_resolve_secret_through_plugin(t *testing.T) {
 	socketPath := filepath.Join(t.TempDir(), "test.sock")
 	srv := NewServer(socketPath, "v0.1.0", "abc123", "2026-06-03")
@@ -128,7 +128,7 @@ func unixHTTPClient(socketPath string) *http.Client {
 	}
 }
 
-// waitForSocket dials until the listener answers: the socket file appears at bind, before listen.
+// waitForSocket dials until the listener answers.
 func waitForSocket(t *testing.T, socketPath string) {
 	t.Helper()
 	require.EventuallyWithT(t, func(c *assert.CollectT) {

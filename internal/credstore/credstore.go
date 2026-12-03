@@ -25,20 +25,20 @@ import (
 var logger = logrus.WithField("component", "credstore")
 
 const (
-	// entryPrefix keeps shim entries apart from the `docker login` credentials in the same store.
-	// A scheme, because docker login stores its server as typed: "docker-pass:5000" could be a login.
+	// entryPrefix separates shim entries from `docker login` credentials.
+	// A scheme, since logins are stored as typed ("docker-pass:5000").
 	entryPrefix = "docker-pass://"
-	// helperUsername is constant and must never contain a secret ID: helpers use it as a path segment.
+	// Never a secret ID: helpers use it as a path segment.
 	helperUsername = "docker-pass-cli"
 )
 
 type credStore struct {
-	// helper is the credential helper binary; empty leaves the store unconfigured.
+	// Credential helper binary; empty means unconfigured.
 	helper string
 	// fromConfig: the helper comes from the Docker config in dir.
 	fromConfig bool
 	dir        string
-	// env replaces the process environment for the helper; nil inherits it.
+	// env replaces the helper's environment; nil inherits.
 	env []string
 }
 
@@ -46,13 +46,13 @@ var _ secrets.Store = &credStore{}
 
 var errUnconfigured = errors.New("no credential helper configured: set credsStore in the Docker config")
 
-// New returns a store served by the named helper; an empty name leaves it unconfigured.
+// New returns a store served by helper; empty means unconfigured.
 func New(helper string) secrets.Store {
 	return &credStore{helper: helper}
 }
 
-// NewFromConfig returns a store served by the Docker config's credsStore helper in dir (empty: Docker's default),
-// read before each use so that a helper change applies without a restart.
+// NewFromConfig returns a store served by dir's credsStore helper (empty: Docker's default).
+// Read before each use: a helper change needs no restart.
 func NewFromConfig(dir string) secrets.Store {
 	return &credStore{fromConfig: true, dir: dir}
 }
@@ -61,12 +61,12 @@ func idToServerURL(id secrets.ID) string {
 	return entryPrefix + id.String()
 }
 
-// trimRegistryLabel strips the "Registry credentials for " prefix that secretservice adds to list keys.
+// trimRegistryLabel strips the prefix secretservice adds to list keys.
 func trimRegistryLabel(serverURL string) string {
 	return strings.TrimPrefix(serverURL, "Registry credentials for ")
 }
 
-// keyToID parses a shim entry key; `docker login` keys in the same store are not secrets.
+// keyToID parses a shim entry key; login keys are an error.
 func keyToID(serverURL string) (secrets.ID, error) {
 	key, ok := strings.CutPrefix(trimRegistryLabel(serverURL), entryPrefix)
 	if !ok {
@@ -75,7 +75,7 @@ func keyToID(serverURL string) (secrets.ID, error) {
 	return secrets.ParseID(key)
 }
 
-// configured returns the helper to run, or why the store cannot be used.
+// configured returns the helper to run or an error.
 func (s *credStore) configured() (string, error) {
 	if !s.fromConfig {
 		if s.helper == "" {
@@ -93,7 +93,7 @@ func (s *credStore) configured() (string, error) {
 	return "docker-credential-" + cfg.CredentialsStore, nil
 }
 
-// program runs the helper under the caller's context: a cancelled request ends a helper that is blocked on a prompt.
+// The helper runs under ctx: cancelling ends a blocked prompt.
 func (s *credStore) program(ctx context.Context, helper string) client.ProgramFunc {
 	return func(args ...string) client.Program {
 		cmd := helperCommand(ctx, helper, args)
@@ -106,11 +106,10 @@ func (s *credStore) program(ctx context.Context, helper string) client.ProgramFu
 }
 
 // helperCommand builds the helper's command.
-// WaitDelay stops the wait for a child, such as gpg, that outlives the helper.
 func helperCommand(ctx context.Context, helper string, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, helper)
 	cmd.Args = append(cmd.Args, args...)
-	cmd.WaitDelay = time.Second
+	cmd.WaitDelay = time.Second // bounds the wait for a child like gpg
 	return cmd
 }
 
@@ -120,7 +119,7 @@ func (p shellProgram) Output() ([]byte, error) { return p.cmd.Output() }
 
 func (p shellProgram) Input(in io.Reader) { p.cmd.Stdin = in }
 
-// getError drops a JSON reply, which can hold the secret, and keeps the helper's reason for failing.
+// getError drops the JSON reply, which can hold the secret.
 func getError(err error) error {
 	if msg, out, found := strings.Cut(err.Error(), ", out: `"); found && strings.HasPrefix(out, "{") {
 		return errors.New(msg)
@@ -142,7 +141,7 @@ func (s *credStore) Save(ctx context.Context, id secrets.ID, secret secrets.Secr
 	if len(bytes.Trim(val, "\r\n")) == 0 {
 		return secrets.ErrEmptySecret
 	}
-	// The helper protocol is JSON, which would silently turn invalid UTF-8 into U+FFFD; keyrings stop at NUL.
+	// JSON would turn invalid UTF-8 into U+FFFD; keyrings stop at NUL.
 	if !utf8.Valid(val) || bytes.IndexByte(val, 0) >= 0 {
 		return errors.New("secret value must be valid UTF-8 without NUL bytes")
 	}
@@ -176,7 +175,7 @@ func (s *credStore) Get(ctx context.Context, id secrets.ID) (secrets.Secret, err
 		return nil, fmt.Errorf("get secret: %w", getError(err))
 	}
 
-	// No metadata: Save rejects it, so a value read here passes Save again.
+	// No metadata: Save rejects it.
 	return pass.NewPassValue([]byte(cred.Secret)), nil
 }
 
@@ -186,7 +185,7 @@ func (s *credStore) Delete(ctx context.Context, id secrets.ID) error {
 		return err
 	}
 	if err := client.Erase(s.program(ctx, helper), idToServerURL(id)); err != nil {
-		// docker-credential-pass fails on a missing entry; a missing secret is a no-op.
+		// docker-credential-pass fails on a missing entry.
 		if _, getErr := client.Get(s.program(ctx, helper), idToServerURL(id)); credentials.IsErrCredentialsNotFound(getErr) {
 			return nil
 		}
@@ -195,7 +194,7 @@ func (s *credStore) Delete(ctx context.Context, id secrets.ID) error {
 	return nil
 }
 
-// list returns the shim entries by ID with their helper key.
+// list returns shim entries by ID with their helper key.
 func (s *credStore) list(ctx context.Context, helper string) (map[secrets.ID]string, error) {
 	helperList, err := client.List(s.program(ctx, helper))
 	if err != nil {
@@ -206,7 +205,7 @@ func (s *credStore) list(ctx context.Context, helper string) (map[secrets.ID]str
 	for serverURL := range helperList {
 		id, err := keyToID(serverURL)
 		if err != nil {
-			// No key in the message: skipped keys are the user's docker login hosts.
+			// No key in the message: skipped keys are login hosts.
 			logger.WithError(err).Debug("skipping credential entry")
 			continue
 		}
@@ -249,7 +248,7 @@ func (s *credStore) Filter(ctx context.Context, pattern secrets.Pattern) (map[se
 		}
 		cred, err := client.Get(s.program(ctx, helper), trimRegistryLabel(serverURL))
 		if err != nil {
-			// A skipped read would surface as "secret not found" and hide the real failure.
+			// A skipped read would hide the failure.
 			return nil, fmt.Errorf("get secret %q: %w", id, getError(err))
 		}
 		result[id] = pass.NewPassValue([]byte(cred.Secret))

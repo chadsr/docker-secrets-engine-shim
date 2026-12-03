@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ErrUntrustedPeer means the listener runs as another user. Abstract sockets carry no owner, so anyone can bind one.
+// ErrUntrustedPeer means the listener runs as another user.
 var ErrUntrustedPeer = errors.New("daemon socket is served by another user")
 
 // allowedPeerUID accepts the daemon owner's uid and root (dockerd's NRI plugin).
@@ -22,10 +22,10 @@ func allowedPeerUID(peer, owner uint32) bool {
 	return peer == owner || peer == 0
 }
 
-// OwnUID returns this process's uid, as the peer credentials report it. An out-of-range uid matches no peer.
+// OwnUID returns this process's uid as the peer credentials report it.
 func OwnUID() uint32 {
 	uid := os.Getuid()
-	if uid < 0 || uint64(uid) > math.MaxUint32 {
+	if uid < 0 || uint64(uid) > math.MaxUint32 { // out of range: matches no peer
 		return math.MaxUint32
 	}
 	return uint32(uid)
@@ -37,8 +37,7 @@ type peerCredListener struct {
 	logf  func(format string, args ...any)
 }
 
-// NewPeerCredListener rejects connections from other uids.
-// Abstract sockets carry no permissions, so this is their only access control.
+// NewPeerCredListener rejects connections from other uids: abstract sockets have no permissions.
 func NewPeerCredListener(l net.Listener) net.Listener {
 	return &peerCredListener{
 		Listener: l,
@@ -83,7 +82,7 @@ func DialPeer(uid uint32) func(ctx context.Context, network, addr string) (net.C
 			return nil, err
 		}
 		if cred := peerCred(conn); cred == nil || cred.Uid != uid {
-			_ = conn.Close() // the verdict stands either way
+			_ = conn.Close()
 			return nil, fmt.Errorf("%w: %s", ErrUntrustedPeer, addr)
 		}
 		return conn, nil

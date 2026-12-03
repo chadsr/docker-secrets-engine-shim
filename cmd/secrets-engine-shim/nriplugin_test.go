@@ -44,12 +44,12 @@ func TestStandaloneSocketPath(t *testing.T) {
 	assert.Equal(t, "@docker-secrets-engine/1000/daemon.sock", standaloneSocketPath(1000))
 }
 
-// The plugin computes the socket path itself; it must stay equal to the SDK's, which the daemon binds.
+// Must equal the SDK's path, which the daemon binds.
 func TestStandaloneSocketPathMatchesSDK(t *testing.T) {
 	assert.Equal(t, seapi.StandaloneSocketPath(), standaloneSocketPath(daemon.OwnUID()))
 }
 
-// Configure never fails: an unusable config leaves the plugin registered but unconfigured.
+// Configure never fails: a bad config leaves the plugin unconfigured.
 func TestConfigure(t *testing.T) {
 	t.Run("uid from the config", func(t *testing.T) {
 		p := &nriPlugin{}
@@ -84,14 +84,14 @@ func TestDialDaemon(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, commit, v.CommitHash)
 
-	// A daemon served by another user is refused before any request is sent.
+	// A foreign listener is refused before any request is sent.
 	client, err = seclient.New(seclient.WithDialContext(dialDaemon(uid+1, socketPath)))
 	require.NoError(t, err)
 	_, err = client.Version(t.Context())
 	assert.ErrorIs(t, err, daemon.ErrUntrustedPeer)
 }
 
-// The drop-in file is YAML: its parser decides what a uid is.
+// YAML parsing decides what a uid is.
 func TestConfigUID(t *testing.T) {
 	tests := []struct {
 		name    string

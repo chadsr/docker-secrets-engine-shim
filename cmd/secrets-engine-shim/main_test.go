@@ -35,10 +35,10 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// testDaemon serves a daemon with the pass plugin registered on a temp socket, and returns both.
+// testDaemon serves a daemon with the pass plugin on a temp socket.
 func testDaemon(t *testing.T) (*daemon.Server, string) {
 	t.Helper()
-	// The plugin's store reads the Docker config: point it at an empty one.
+	// Point the store at an empty Docker config.
 	t.Setenv("DOCKER_CONFIG", t.TempDir())
 	socketPath := filepath.Join(t.TempDir(), "daemon.sock")
 	srv := daemon.NewServer(socketPath, version, commit, date)
@@ -53,7 +53,7 @@ func testDaemon(t *testing.T) (*daemon.Server, string) {
 	return srv, socketPath
 }
 
-// Checked without running: a misnamed copy must not start a daemon.
+// A misnamed copy must not start a daemon.
 func TestDispatch(t *testing.T) {
 	for name, want := range map[string]func(){
 		"docker-pass": runDockerPass, "pass": runDockerPass, "docker-pass.bak": runDockerPass,
@@ -64,9 +64,9 @@ func TestDispatch(t *testing.T) {
 	assert.Nil(t, dispatch("bogus-name"))
 }
 
-// The built-in plugin is registered in-process, so it answers from the first request on.
+// The built-in plugin answers from the first request on.
 func TestRegisterPassPlugin(t *testing.T) {
-	// The store reads the Docker config: point it at an empty one.
+	// Point the store at an empty Docker config.
 	t.Setenv("DOCKER_CONFIG", t.TempDir())
 	srv := daemon.NewServer(filepath.Join(t.TempDir(), "test.sock"), version, commit, date)
 	registerPassPlugin(logrus.WithField("component", "test"), srv)
@@ -77,7 +77,7 @@ func TestRegisterPassPlugin(t *testing.T) {
 	assert.Equal(t, version, entries[0].Version)
 	assert.Equal(t, "**", entries[0].Pattern.String())
 
-	// Without a credential helper the store's own error surfaces, never "no plugin registered".
+	// Surfaces the store's error, never "no plugin registered".
 	resolver := &daemon.DaemonResolver{Registry: srv.Registry, Logger: logrus.WithField("component", "test")}
 	req := &resolverv1.GetSecretsRequest{}
 	req.SetPattern("x")

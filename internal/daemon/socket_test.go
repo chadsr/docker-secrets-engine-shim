@@ -31,7 +31,7 @@ func TestListenUnixStaleSocketRemoved(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "engine.sock")
 	first, err := ListenUnix(path)
 	require.NoError(t, err)
-	// A crashed daemon cannot unlink its socket: keep the file when the listener closes.
+	// A crashed daemon cannot unlink its socket: keep the file on close.
 	unixListener := first.(*net.UnixListener)
 	unixListener.SetUnlinkOnClose(false)
 	require.NoError(t, unixListener.Close())
