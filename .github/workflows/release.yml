@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  BIN: docker-secrets-engine-shim
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.release.tag_name }}
   cancel-in-progress: false
@@ -35,11 +38,21 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - run: make all && mv dist/docker-secrets-engine-shim "dist/docker-secrets-engine-shim_linux_$GOARCH"
+      - run: |
+          make all
+          d="dist/${BIN}_linux_$GOARCH"
+          mkdir "$d" && mv "dist/$BIN" "$d"
+          cp LICENSE "packaging/systemd/user/$BIN.service" "$d"
+          tar -C dist -czf "$d.tar.gz" "${d#dist/}" && rm -r "$d"
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: attest
         with:
-          subject-path: dist/docker-secrets-engine-shim_linux_${{ matrix.goarch }}
+          subject-path: dist/${{ env.BIN }}_linux_${{ matrix.goarch }}.tar.gz
+
+      - run: cp "$BUNDLE" "dist/${BIN}_linux_$GOARCH.tar.gz.sigstore.json"
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -54,10 +67,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-linux-*
@@ -65,9 +74,14 @@ jobs:
           merge-multiple: true
 
       - run: |
-          (cd dist && sha256sum docker-secrets-engine-shim_linux_* > checksums.txt)
-          gh release upload "$TAG" dist/* packaging/systemd/user/docker-secrets-engine-shim.service \
-            --clobber --repo "$GITHUB_REPOSITORY"
+          cd dist
+          files=()
+          for a in amd64 arm64; do
+            f="${BIN}_linux_$a.tar.gz"
+            sha256sum "$f" > "$f.sha256"
+            files+=("$f" "$f.sha256" "$f.sigstore.json")
+          done
+          gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name }}
