@@ -6,6 +6,7 @@
 
 An open-source stand-in for Docker's [secrets engine](https://github.com/docker/secrets-engine),
 built on the official SDK.
+
 Secrets are referenced by `se://NAME`, which keeps secret literals out of Compose files, `.env` files and shell history.
 
 ## Prerequisites
