@@ -2,7 +2,7 @@ VERSION  := $(shell git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null ||
 COMMIT   := $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 DATE     := $(shell TZ=UTC git log -1 --format=%cd --date=format:%Y-%m-%dT%H:%M:%SZ 2>/dev/null \
 	|| date -u +%Y-%m-%dT%H:%M:%SZ)
-BUILD_FLAGS := -trimpath -modcacherw
+BUILD_FLAGS := -trimpath -modcacherw -buildvcs=false
 LDFLAGS  := -ldflags "-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)"
 
 BINS := docker-secrets-engine-shim
