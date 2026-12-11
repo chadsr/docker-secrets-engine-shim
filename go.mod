@@ -7,7 +7,7 @@ require (
 	github.com/docker/cli v29.10.1+incompatible
 	github.com/docker/docker-credential-helpers v0.9.13
 	github.com/docker/secrets-engine/client v1.0.0
-	github.com/docker/secrets-engine/plugin v0.4.2
+	github.com/docker/secrets-engine/plugin v0.5.0
 	github.com/docker/secrets-engine/plugins/pass v0.5.0
 	github.com/docker/secrets-engine/secrets v1.0.0
 	github.com/sirupsen/logrus v1.10.2
