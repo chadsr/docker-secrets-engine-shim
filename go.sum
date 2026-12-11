@@ -17,8 +17,8 @@ github.com/docker/docker-credential-helpers v0.9.13 h1:yLE5jCyKJraJaBACIGqgpLX0U
 github.com/docker/docker-credential-helpers v0.9.13/go.mod h1:v1S+hepowrQXITkEfw6o4+BMbGot02wiKpzWhGUZK6c=
 github.com/docker/secrets-engine/client v1.0.0 h1:/zMCWoch4OOoMQoCo257H6siYUuUcQiTZBcX081uQm0=
 github.com/docker/secrets-engine/client v1.0.0/go.mod h1:EGa8hWWhSWBQ4+Yn2BHO4xeXZ4wYCI9eAQ3U1Fy1sIA=
-github.com/docker/secrets-engine/plugin v0.4.2 h1:ceWSJLUaqAQEK4ajT+Mm3emxceWlwCEkYhZU1nS8oUU=
-github.com/docker/secrets-engine/plugin v0.4.2/go.mod h1:qdyqNrtCyVa1wvEwTN4TlyABl46Ljphob2zHJAZs5l0=
+github.com/docker/secrets-engine/plugin v0.5.0 h1:kbjixkMjH9vXVdz1Qtgn2EH3HMwBa0WYd/9+WvkyL54=
+github.com/docker/secrets-engine/plugin v0.5.0/go.mod h1:qdyqNrtCyVa1wvEwTN4TlyABl46Ljphob2zHJAZs5l0=
 github.com/docker/secrets-engine/plugins/pass v0.5.0 h1:NlLUtG+K2F2Y7lKN43ycsC3ST5HG4l5gD5mI2wZQuqA=
 github.com/docker/secrets-engine/plugins/pass v0.5.0/go.mod h1:2cZmuPrlLsr5FnuAtjgsE0Vl6d1e/VtrwRI1ShWjrCc=
 github.com/docker/secrets-engine/secrets v1.0.0 h1:29fYA7dLYYN6dbyCoDUX7VVu0usZ8bKvpJolCbs8TAw=
