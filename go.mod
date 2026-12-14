@@ -1,6 +1,6 @@
 module github.com/chadsr/docker-secrets-engine-shim
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/containerd/nri v0.12.5
