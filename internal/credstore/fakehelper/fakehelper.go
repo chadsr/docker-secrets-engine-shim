@@ -1,15 +1,15 @@
 // Package fakehelper is a test double for the docker-credential-helpers binary protocol, backed by a JSON state file.
-// The action is argv[1]; the payload arrives on stdin.
+// The action is argv[1]. The payload arrives on stdin.
 //
 // Environment:
 //
-//	FAKE_HELPER_STATE         path to the JSON state file (required)
-//	FAKE_HELPER_PREFIX        list returns keys prefixed with "Registry credentials for "
-//	FAKE_HELPER_ERASE_MISSING erasing an unknown key fails, like docker-credential-pass
+//	FAKE_HELPER_STATE         required: path to the JSON file that holds the state
+//	FAKE_HELPER_PREFIX        list returns keys prefixed with `Registry credentials for `
+//	FAKE_HELPER_ERASE_MISSING erasing an unknown key fails like docker-credential-pass
 //	FAKE_HELPER_ERASE_FAIL    space-separated keys whose erase fails
 //	FAKE_HELPER_GET_FAIL      space-separated keys whose get fails
-//	FAKE_HELPER_GET_DIE_AFTER get writes the response, then exits 1, like a helper killed mid-reply
-//	FAKE_HELPER_SLEEP_MS      sleeps before answering, like a helper blocked on a prompt
+//	FAKE_HELPER_GET_DIE_AFTER get writes the response then exits 1 like a helper killed mid-reply
+//	FAKE_HELPER_SLEEP_MS      sleeps before answering like a helper blocked on a prompt
 //	FAKE_HELPER_CHILD_SLEEP_MS forks a child holding the helper's stdout open for this long
 package fakehelper
 
@@ -32,7 +32,7 @@ const notFoundMessage = "credentials not found in native keychain"
 // FastExit stops re-exec'd test binaries sleeping a second at exit.
 const FastExit = "atexit_sleep_ms=0"
 
-// RuntimeEnv is what a re-exec'd test binary needs: FastExit and GOCOVERDIR.
+// RuntimeEnv lists `FastExit` and `GOCOVERDIR` for a re-exec'd test binary.
 func RuntimeEnv(t testing.TB) []string {
 	return []string{"GORACE=" + FastExit, "GOCOVERDIR=" + t.TempDir()}
 }
@@ -87,7 +87,7 @@ func Run() int {
 	}
 
 	if ms, err := strconv.Atoi(os.Getenv("FAKE_HELPER_CHILD_SLEEP_MS")); err == nil && ms > 0 {
-		// As pass leaves gpg: a child that outlives the helper.
+		// Like `gpg` under `pass`, the child remains after the helper exits.
 		self, _ := os.Executable()
 		fork(self, ms)
 	}

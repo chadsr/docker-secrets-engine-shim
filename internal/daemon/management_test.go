@@ -22,7 +22,7 @@ func TestManagementService_ListPlugins(t *testing.T) {
 	assert.Equal(t, "test-plugin", resp.GetPlugins()[0].GetName())
 	assert.Equal(t, "v1.0.0", resp.GetPlugins()[0].GetVersion())
 	assert.Equal(t, pluginsv1.RunStatus_RUN_STATUS_RUNNING, resp.GetPlugins()[0].GetRunStatus())
-	// The plugin is built in, not launched.
+	// The plugin runs inside the daemon.
 	assert.False(t, resp.GetPlugins()[0].GetExternal())
 }
 

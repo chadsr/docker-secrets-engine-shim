@@ -25,7 +25,7 @@ import (
 	"github.com/chadsr/docker-secrets-engine-shim/internal/credstore/fakehelper"
 )
 
-// The helpers' mains are just credentials.Serve(x{}); this binary can stand in.
+// The helpers' mains only call `credentials.Serve`, so this binary can take their place.
 func init() {
 	realHelpers["pass"] = passhelper.Pass{}
 	realHelpers["secretservice"] = secretservice.Secretservice{}
@@ -36,11 +36,11 @@ type backend struct {
 	t      *testing.T
 	name   string
 	helper string
-	env    []string // allowlist: no child process ever sees the user's real stores
+	env    []string // allowlist: no child process ever receives the user's real stores
 	store  secrets.Store
 }
 
-// newWithEnv runs the helper with the given environment.
+// newWithEnv runs the helper with `env`.
 func newWithEnv(helper string, env []string) secrets.Store {
 	return &credStore{helper: helper, env: env}
 }
@@ -73,7 +73,7 @@ func newBackend(t *testing.T, name string) *backend {
 	} else {
 		b.setupSecretservice(home)
 	}
-	// The store takes the final environment: secretservice adds its bus address.
+	// The store takes the final environment, since `secretservice` adds its bus address.
 	b.store = newWithEnv(b.helper, b.env)
 	b.waitReady()
 	return b
@@ -123,7 +123,7 @@ func (b *backend) setupPass(home string) {
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 
-	// gpg-agent outlives t.Context(), which cleanup cancels.
+	// `gpg-agent` still runs after t.Context() ends, so cleanup stops it.
 	t.Cleanup(func() {
 		cmd := exec.Command("gpgconf", "--kill", "all")
 		cmd.Env = b.env
@@ -232,7 +232,7 @@ func conformance(t *testing.T, b *backend) {
 		require.NoError(t, err, "ID %q", s)
 		return mustValue(t, got)
 	}
-	// entriesFor counts helper entries that map back to the secret ID.
+	// `entriesFor` counts the helper entries for a secret ID.
 	entriesFor := func(t *testing.T, s string) int {
 		list, err := client.List(b.rawProgram)
 		require.NoError(t, err)
@@ -272,7 +272,7 @@ func conformance(t *testing.T, b *backend) {
 		require.NoError(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("kept"))))
 		assert.ErrorIs(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue(nil)), secrets.ErrEmptySecret)
 		assert.ErrorIs(t, b.store.Upsert(ctx, id(t, "empty"), pass.NewPassValue(nil)), secrets.ErrEmptySecret)
-		// Helpers cannot store raw bytes: JSON corrupts, keyrings truncate.
+		// JSON corrupts raw bytes, and the keyring truncates them.
 		assert.Error(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("\xff"))))
 		assert.Error(t, b.store.Save(ctx, id(t, "empty"), pass.NewPassValue([]byte("a\x00b"))))
 		assert.Equal(t, "kept", get(t, "empty"))
@@ -339,7 +339,7 @@ func conformance(t *testing.T, b *backend) {
 		for _, s := range ids {
 			require.NoError(t, b.store.Save(ctx, id(t, s), pass.NewPassValue([]byte("v"))))
 		}
-		// None of these may surface as secrets.
+		// None of these may appear as secrets.
 		for _, key := range []string{"https://registry.example.com", "registry.example.com", "https://foo.example.com?x=1"} {
 			require.NoError(t, client.Store(b.rawProgram, &credentials.Credentials{
 				ServerURL: key, Username: "bob", Secret: "login-secret",

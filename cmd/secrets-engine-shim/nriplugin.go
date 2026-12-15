@@ -55,7 +55,7 @@ func (p *nriPlugin) Configure(_ context.Context, cfg, runtime, version string) (
 	return 0, nil
 }
 
-// Dials socketPath with the peer check; the SDK's address is ignored.
+// dialDaemon dials `socketPath` with the peer check, ignoring the SDK's address.
 func dialDaemon(uid uint32, socketPath string) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return daemon.DialPeer(uid)(ctx, "unix", socketPath)
@@ -111,7 +111,7 @@ func (p *nriPlugin) resolve(ctx context.Context, name string) (string, error) {
 	if len(envelopes) == 0 {
 		return "", fmt.Errorf("se://%s: %w", name, secrets.ErrNotFound)
 	}
-	// First match wins.
+	// Return the first match.
 	return string(envelopes[0].Value), nil
 }
 
@@ -124,7 +124,7 @@ func standaloneSocketPath(uid uint32) string {
 	return fmt.Sprintf("@docker-secrets-engine/%d/daemon.sock", uid)
 }
 
-// configUID returns the configured uid, defaulting to this user's.
+// configUID returns the configured UID, defaulting to this user's.
 func configUID(cfg string) (uint32, error) {
 	if strings.TrimSpace(cfg) == "" {
 		return daemon.OwnUID(), nil
@@ -150,7 +150,7 @@ func runNRIPlugin() {
 	p := &nriPlugin{}
 	opts := []stub.Option{
 		stub.WithOnClose(p.onClose),
-		// Fail closed on timeout/conn errors; stay registered.
+		// On timeout and connection errors, fail closed and stay registered.
 		stub.WithFailurePolicy(&api.FailurePolicy{FailRequest: true, KeepConnected: true}),
 	}
 

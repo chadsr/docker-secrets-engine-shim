@@ -6,7 +6,7 @@ import (
 	healthv1 "github.com/docker/secrets-engine/client/api/health/v1"
 )
 
-// VersionService reports the daemon's version, commit hash and build date.
+// VersionService reports the daemon's version, commit hash, and build date.
 type VersionService struct {
 	Version    string
 	CommitHash string

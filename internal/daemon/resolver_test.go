@@ -21,7 +21,7 @@ func discardLogger() *logrus.Entry {
 	return l.WithField("component", "daemon-test")
 }
 
-// Clients map the rpc code to their message.
+// Clients map the RPC code to their message.
 func TestDaemonResolver_GetSecrets_no_plugins(t *testing.T) {
 	registry := NewRegistry()
 	svc := &DaemonResolver{Registry: registry, Logger: discardLogger()}
@@ -60,7 +60,7 @@ func TestDaemonResolver_GetSecrets_waits_for_the_callers_deadline(t *testing.T) 
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
-// hangingService stands in for a plugin blocked on a credential helper.
+// hangingService takes the place of a plugin blocked on a credential helper.
 type hangingService struct{}
 
 func (hangingService) GetSecrets(

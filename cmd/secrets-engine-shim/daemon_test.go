@@ -27,7 +27,7 @@ func isolateCache(t *testing.T) string {
 	return filepath.Join(dir, "docker-secrets-engine")
 }
 
-// --help must exit before daemonMain binds the sockets.
+// `--help` must exit before `daemonMain` binds the sockets.
 func TestDaemonCommandHelp(t *testing.T) {
 	socketDir := isolateCache(t)
 

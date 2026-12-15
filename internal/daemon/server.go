@@ -1,4 +1,4 @@
-// Package daemon serves the secrets engine daemon API over local sockets.
+// Package daemon serves the secrets engine's daemon API over local sockets.
 package daemon
 
 import (
@@ -15,7 +15,7 @@ import (
 	resolverv1rpc "github.com/docker/secrets-engine/plugin/api/resolver/v1/resolverv1rpc"
 )
 
-// Server serves the daemon API on a unix socket.
+// Server serves the daemon API on a Unix socket.
 type Server struct {
 	socketPath string
 	Registry   *Registry
@@ -26,7 +26,7 @@ type Server struct {
 	server     *http.Server
 }
 
-// NewServer returns a Server for socketPath.
+// NewServer returns a Server for `socketPath`.
 func NewServer(socketPath, version, commitHash, date string) *Server {
 	logger := logrus.WithField("component", "daemon")
 	s := &Server{
@@ -72,7 +72,7 @@ func (s *Server) Listen() (net.Listener, error) {
 	return ListenUnix(s.socketPath)
 }
 
-// Serve serves l; only the daemon's uid or root get through.
+// Serve serves `l`. Only the daemon's UID or root get through.
 func (s *Server) Serve(l net.Listener) error {
 	return s.server.Serve(NewPeerCredListener(l))
 }
@@ -86,7 +86,7 @@ func (s *Server) ListenAndServe() error {
 	return s.Serve(l)
 }
 
-// Shutdown stops accepting and lets running requests finish or ctx expire.
+// Shutdown stops accepting and lets running requests finish or `ctx` expire.
 func (s *Server) Shutdown(ctx context.Context) error {
 	return s.server.Shutdown(ctx)
 }

@@ -17,12 +17,12 @@ import (
 // ErrUntrustedPeer means the listener runs as another user.
 var ErrUntrustedPeer = errors.New("daemon socket is served by another user")
 
-// allowedPeerUID accepts the daemon owner's uid and root (dockerd's NRI plugin).
+// allowedPeerUID accepts the daemon owner's UID and root for the Docker daemon's NRI plugin.
 func allowedPeerUID(peer, owner uint32) bool {
 	return peer == owner || peer == 0
 }
 
-// OwnUID returns this process's uid as the peer credentials report it.
+// OwnUID returns this process's UID as the peer credentials report it.
 func OwnUID() uint32 {
 	uid := os.Getuid()
 	if uid < 0 || uint64(uid) > math.MaxUint32 { // out of range: matches no peer
@@ -37,7 +37,7 @@ type peerCredListener struct {
 	logf  func(format string, args ...any)
 }
 
-// NewPeerCredListener rejects connections from other uids: abstract sockets have no permissions.
+// NewPeerCredListener rejects connections from other UIDs: abstract sockets have no permissions.
 func NewPeerCredListener(l net.Listener) net.Listener {
 	return &peerCredListener{
 		Listener: l,
@@ -74,7 +74,7 @@ func (l *peerCredListener) reject(conn net.Conn, format string, args ...any) {
 	}
 }
 
-// DialPeer returns a dialer that connects only to listeners running as uid.
+// DialPeer returns a dialer that connects only to listeners running as UID.
 func DialPeer(uid uint32) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := new(net.Dialer).DialContext(ctx, network, addr)
