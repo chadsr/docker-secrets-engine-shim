@@ -56,7 +56,7 @@ func TestListenUnixLiveSocketRefused(t *testing.T) {
 	require.ErrorIs(t, err, ErrSocketInUse)
 	require.Nil(t, l)
 
-	// The live listener must be untouched.
+	// Nothing must disturb the live listener.
 	conn, err := net.DialTimeout("unix", path, time.Second)
 	require.NoError(t, err)
 	require.NoError(t, conn.Close())
@@ -113,7 +113,7 @@ func TestListenUnixAbstractBindExclusive(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, first.Close()) })
 
-	// Abstract sockets cannot be stolen by unlinking.
+	// Unlinking cannot steal an abstract socket.
 	_, err = ListenUnix(path)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrSocketInUse)

@@ -26,19 +26,19 @@ var logger = logrus.WithField("component", "credstore")
 
 const (
 	// entryPrefix separates shim entries from `docker login` credentials.
-	// A scheme, since logins are stored as typed ("docker-pass:5000").
+	// A scheme, since the helper stores logins as typed, like `docker-pass:5000`.
 	entryPrefix = "docker-pass://"
 	// Never a secret ID: helpers use it as a path segment.
 	helperUsername = "docker-pass-cli"
 )
 
 type credStore struct {
-	// Credential helper binary; empty means unconfigured.
+	// Credential helper binary. Empty means unconfigured.
 	helper string
 	// fromConfig: the helper comes from the Docker config in dir.
 	fromConfig bool
 	dir        string
-	// env replaces the helper's environment; nil inherits.
+	// The helper runs with `env`. Nil inherits the parent's environment.
 	env []string
 }
 
@@ -46,13 +46,14 @@ var _ secrets.Store = &credStore{}
 
 var errUnconfigured = errors.New("no credential helper configured: set credsStore in the Docker config")
 
-// New returns a store served by helper; empty means unconfigured.
+// New returns a store served by helper. Empty means unconfigured.
 func New(helper string) secrets.Store {
 	return &credStore{helper: helper}
 }
 
-// NewFromConfig returns a store served by dir's credsStore helper (empty: Docker's default).
-// Read before each use: a helper change needs no restart.
+// NewFromConfig returns a store served by the `credsStore` helper in `dir`.
+// Docker's default config applies when `dir` is empty.
+// Read before each use: helper changes apply without a restart.
 func NewFromConfig(dir string) secrets.Store {
 	return &credStore{fromConfig: true, dir: dir}
 }
@@ -61,12 +62,12 @@ func idToServerURL(id secrets.ID) string {
 	return entryPrefix + id.String()
 }
 
-// trimRegistryLabel strips the prefix secretservice adds to list keys.
+// trimRegistryLabel strips the prefix the `secretservice` helper adds to list keys.
 func trimRegistryLabel(serverURL string) string {
 	return strings.TrimPrefix(serverURL, "Registry credentials for ")
 }
 
-// keyToID parses a shim entry key; login keys are an error.
+// keyToID parses a shim entry key and rejects login keys.
 func keyToID(serverURL string) (secrets.ID, error) {
 	key, ok := strings.CutPrefix(trimRegistryLabel(serverURL), entryPrefix)
 	if !ok {
@@ -93,7 +94,7 @@ func (s *credStore) configured() (string, error) {
 	return "docker-credential-" + cfg.CredentialsStore, nil
 }
 
-// The helper runs under ctx: cancelling ends a blocked prompt.
+// The helper runs under `ctx`. Cancelling ends a blocked prompt.
 func (s *credStore) program(ctx context.Context, helper string) client.ProgramFunc {
 	return func(args ...string) client.Program {
 		cmd := helperCommand(ctx, helper, args)
@@ -109,7 +110,7 @@ func (s *credStore) program(ctx context.Context, helper string) client.ProgramFu
 func helperCommand(ctx context.Context, helper string, args []string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, helper)
 	cmd.Args = append(cmd.Args, args...)
-	cmd.WaitDelay = time.Second // bounds the wait for a child like gpg
+	cmd.WaitDelay = time.Second // bounds the wait for a child like `gpg`
 	return cmd
 }
 
@@ -141,7 +142,7 @@ func (s *credStore) Save(ctx context.Context, id secrets.ID, secret secrets.Secr
 	if len(bytes.Trim(val, "\r\n")) == 0 {
 		return secrets.ErrEmptySecret
 	}
-	// JSON would turn invalid UTF-8 into U+FFFD; keyrings stop at NUL.
+	// JSON would turn invalid UTF-8 into U+FFFD. The keyring stops at NUL.
 	if !utf8.Valid(val) || bytes.IndexByte(val, 0) >= 0 {
 		return errors.New("secret value must be valid UTF-8 without NUL bytes")
 	}
@@ -175,7 +176,7 @@ func (s *credStore) Get(ctx context.Context, id secrets.ID) (secrets.Secret, err
 		return nil, fmt.Errorf("get secret: %w", getError(err))
 	}
 
-	// No metadata: Save rejects it.
+	// No metadata, since `Save` rejects it.
 	return pass.NewPassValue([]byte(cred.Secret)), nil
 }
 

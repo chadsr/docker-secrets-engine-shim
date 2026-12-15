@@ -53,7 +53,7 @@ func TestStandaloneSocketPathMatchesSDK(t *testing.T) {
 func TestConfigure(t *testing.T) {
 	t.Run("uid from the config", func(t *testing.T) {
 		p := &nriPlugin{}
-		// Configure never dials, so any uid works.
+		// Any UID works because Configure never dials.
 		_, err := p.Configure(t.Context(), "uid: 1000", "docker", "1.0")
 		require.NoError(t, err)
 		assert.NotNil(t, p.client)
@@ -84,14 +84,14 @@ func TestDialDaemon(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, commit, v.CommitHash)
 
-	// A foreign listener is refused before any request is sent.
+	// Refuse a foreign UID before the client sends a request.
 	client, err = seclient.New(seclient.WithDialContext(dialDaemon(uid+1, socketPath)))
 	require.NoError(t, err)
 	_, err = client.Version(t.Context())
 	assert.ErrorIs(t, err, daemon.ErrUntrustedPeer)
 }
 
-// YAML parsing decides what a uid is.
+// YAML parsing decides what a UID is.
 func TestConfigUID(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -234,7 +234,7 @@ func TestCreateContainer(t *testing.T) {
 		assert.Empty(t, adj.Env)
 	})
 
-	// dockerd and `docker pass run` accept any non-empty name.
+	// `dockerd` and `docker pass run` accept any non-empty name.
 	t.Run("any variable name resolves", func(t *testing.T) {
 		p := &nriPlugin{client: resolvingClient(map[string]string{"a": "1"})}
 		for _, key := range []string{"FOO-BAR", "A(1)", "A B", "A.B"} {
@@ -250,7 +250,7 @@ func TestCreateContainer(t *testing.T) {
 		ctr := &api.Container{Name: "test", Env: []string{"FOO=plain", "-FOO=se://a"}}
 		_, _, err := p.CreateContainer(t.Context(), nil, ctr)
 		assert.ErrorIs(t, err, errEnvName)
-		// A plain value under that name is left alone.
+		// A plain value under that name remains unchanged.
 		assert.Empty(t, create(t, p, []string{"-FOO=plain"}).Env)
 	})
 

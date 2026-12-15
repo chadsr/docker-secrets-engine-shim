@@ -32,7 +32,7 @@ func runDaemon() {
 	}
 }
 
-// Parsing runs before daemonMain, so --help never touches a socket.
+// Parsing runs before `daemonMain`, so `--help` never touches a socket.
 func newDaemonCommand() *cobra.Command {
 	root := &cobra.Command{
 		Use:               "docker-secrets-engine-shim",
@@ -65,7 +65,7 @@ func daemonMain() {
 		logger.WithError(err).Fatal("could not bind abstract socket; is another instance already running?")
 	}
 
-	// Abstract socket: NRI plugin and `docker pass`. Filesystem: Docker MCP.
+	// Sockets: abstract for the NRI plugin and `docker pass`, filesystem for Docker MCP.
 	fsListener, err := daemon.ListenUnix(fsSock)
 	if err != nil {
 		closeListeners(logger, abstractListener)
@@ -123,7 +123,7 @@ func serveUntilStopped(srv *daemon.Server, abstractListener, fsListener net.List
 	return nil
 }
 
-// closeListeners closes the listeners; an already-closed one is no error.
+// closeListeners closes the listeners and ignores an already-closed one.
 func closeListeners(logger *logrus.Entry, listeners ...net.Listener) {
 	for _, l := range listeners {
 		if err := l.Close(); err != nil {
@@ -149,7 +149,7 @@ func serveErr(err error) error {
 	return err
 }
 
-// harden blocks core dumps, ptrace and /proc/<pid>/mem.
+// harden blocks core dumps, `ptrace` and /proc/<pid>/mem.
 func harden() error {
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err

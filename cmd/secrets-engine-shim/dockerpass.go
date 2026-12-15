@@ -46,7 +46,7 @@ func runDockerPass() {
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		interrupted.Store(128 + int64((<-sigs).(syscall.Signal)))
-		// After signal.Stop, a second signal kills us.
+		// After `signal.Stop`, a second signal kills the process.
 		signal.Stop(sigs)
 		cancel()
 	}()
@@ -61,7 +61,7 @@ func runDockerPass() {
 			// The run child already printed its errors.
 			os.Exit(exitCode(err))
 		}
-		// An interrupt exits 128 + the signal, printing nothing.
+		// An interrupt exits 128 + the signal silently.
 		if code := interrupted.Load(); code != 0 {
 			os.Exit(int(code))
 		}
@@ -78,13 +78,13 @@ func newPassRoot(socketPath string, uid uint32) *cobra.Command {
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
-		// Usage lines and command paths say "docker pass".
+		// Usage lines and command paths say `docker pass`.
 		Annotations: map[string]string{cobra.CommandDisplayNameAnnotation: "docker pass"},
 		// An unknown command prints the help and exits 0.
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	// cmd.Println defaults to stderr; output belongs on stdout.
+	// `cmd.Println` writes to stderr by default. Output belongs on stdout.
 	root.SetOut(os.Stdout)
 	root.SetHelpCommand(&cobra.Command{Hidden: true})
 	// Flag errors print the usage, without [flags], and exit 125.
@@ -101,7 +101,7 @@ func newPassRoot(socketPath string, uid uint32) *cobra.Command {
 		mustCommand(commands.GetCommand(socket...)),
 		mustCommand(commands.RmCommand(socket...))
 	run := mustCommand(commands.RunCommand(socket...))
-	// Refuse a listener of another uid.
+	// Refuse a listener of another UID.
 	for _, c := range []*cobra.Command{set, get, rm, run} {
 		c.PreRunE = func(cmd *cobra.Command, _ []string) error {
 			return checkDaemonPeer(cmd.Context(), socketPath, uid)
@@ -130,9 +130,9 @@ func newPassRoot(socketPath string, uid uint32) *cobra.Command {
 	return root
 }
 
-// dockerArgs consumes docker's global options ahead of `pass`.
-// --config is returned, not exported: `run`'s child would inherit it.
-// Mirrors docker/cli `cli/flags/options.go`, which imports the docker client.
+// dockerArgs consumes Docker's global options ahead of `pass`.
+// It returns `--config` instead of exporting it, which `run`'s child would inherit.
+// Mirrors `cli/flags/options.go` from `github.com/docker/cli`, which imports the docker client.
 func dockerArgs(args []string) ([]string, string) {
 	global := pflag.NewFlagSet("docker", pflag.ContinueOnError)
 	global.SetInterspersed(false)

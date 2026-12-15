@@ -62,7 +62,7 @@ func checkSocketDir(dir string) error {
 	return nil
 }
 
-// probeSocket dials path; nil means a live listener answered.
+// probeSocket dials path. Nil means a live listener answered.
 func probeSocket(path string) error {
 	conn, err := net.DialTimeout("unix", path, probeTimeout)
 	if err != nil {
@@ -72,7 +72,7 @@ func probeSocket(path string) error {
 }
 
 // staleSocket reports whether a failed probe means nothing listens.
-// A timeout does not count: a full backlog times out too.
+// A timeout does not count, because a full backlog times out too.
 func staleSocket(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist)
 }

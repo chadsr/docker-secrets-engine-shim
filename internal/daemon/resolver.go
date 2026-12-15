@@ -48,7 +48,7 @@ func (d *DaemonResolver) getSecrets(
 	if err != nil {
 		return nil, err
 	}
-	// The plugin iterates a map; sort so "first match" is stable.
+	// The plugin iterates a map, so sorting makes the first match stable.
 	slices.SortFunc(resp.GetEnvelopes(), func(a, b *resolverv1.GetSecretsResponse_Envelope) int {
 		return cmp.Compare(a.GetId(), b.GetId())
 	})

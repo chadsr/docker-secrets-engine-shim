@@ -53,7 +53,7 @@ func TestPassCommandsCheckPeer(t *testing.T) {
 	assert.ErrorIs(t, err, daemon.ErrUntrustedPeer)
 }
 
-// ls lists the pass plugin; enable and disable are refused.
+// ls lists the pass plugin. It refuses enabling or turning plugins off.
 func TestPluginsCommands(t *testing.T) {
 	_, socketPath := testDaemon(t)
 	root := newPassRoot(socketPath, daemon.OwnUID())
@@ -76,7 +76,7 @@ func TestExitCode(t *testing.T) {
 	assert.Equal(t, 1, exitCode(errors.New("resolving T: secret not found")))
 }
 
-// An interrupt outside `run` exits 128 + signal, printing nothing.
+// An interrupt outside `run` exits 128 + signal silently.
 func TestPassInterrupted(t *testing.T) {
 	env, _ := passTestEnv(t)
 	testBin, err := os.Executable()
@@ -89,7 +89,7 @@ func TestPassInterrupted(t *testing.T) {
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	require.NoError(t, cmd.Start())
 
-	// A started helper proves the signal handler is installed.
+	// A started helper proves that the shim installed its signal handler.
 	// Go forks from any thread: check every thread's children file.
 	children := fmt.Sprintf("/proc/%d/task/*/children", cmd.Process.Pid)
 	require.Eventually(t, func() bool {
@@ -143,7 +143,7 @@ func runPassSteps(t *testing.T, env []string, steps []passStep) {
 				require.NotContains(t, string(state), "docker-pass://"+st.absent)
 			}
 			cmd := passCommand(testBin, st.args)
-			cmd.Args[0] = testDockerPass // dispatch on argv[0], as the shipped multicall binary does
+			cmd.Args[0] = testDockerPass // dispatch on argv[0], as the installed binary does
 			cmd.Env = env
 			cmd.Stdin = strings.NewReader(st.stdin)
 			var stdout, stderr bytes.Buffer
@@ -182,7 +182,7 @@ func envValue(env []string, name string) string {
 // passTestEnv points PATH and the Docker config at the fake helper.
 func passTestEnv(t *testing.T) (env []string, dockerConfig string) {
 	t.Helper()
-	// CLI and fake helper are both this test binary, re-exec'd.
+	// `docker pass` and the fake helper both re-exec this test binary.
 	testBin, err := os.Executable()
 	require.NoError(t, err)
 	bin := filepath.Join(t.TempDir(), "bin")
@@ -195,7 +195,7 @@ func passTestEnv(t *testing.T) (env []string, dockerConfig string) {
 	require.NoError(t, os.WriteFile(filepath.Join(dockerConfig, "config.json"), []byte(`{"credsStore":"fake"}`), 0o600))
 	fakeState := filepath.Join(home, "fake.json")
 	require.NoError(t, os.WriteFile(fakeState, []byte("{}"), 0o600))
-	// Keep the CLI off the real Docker config and helpers.
+	// Point `docker pass` at a fake Docker config directory and fake helpers instead of the real ones.
 	env = append(fakehelper.RuntimeEnv(t),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"HOME="+home, "DOCKER_CONFIG="+dockerConfig, "FAKE_HELPER_STATE="+fakeState,
@@ -244,7 +244,7 @@ func TestDockerPassStoreCommands(t *testing.T) {
 		{name: "set multiline from stdin", args: []string{"set", "p5"}, stdin: "line1\nline2\n", rc: 0},
 		{name: "ls after", args: []string{"ls"}, rc: 0, out: "a\nlocalhost:5000/x\np1\np2\np5\n"},
 		{name: "version", args: []string{"version"}, rc: 0, out: "Version: v0.0.0\nCommit: unknown\n"},
-		// The docker CLI forwards its own options ahead of `pass`.
+		// Docker forwards its own options ahead of `pass`.
 		{
 			name: "docker options before pass",
 			args: []string{
@@ -275,7 +275,7 @@ func TestDockerPassStoreCommands(t *testing.T) {
 			out: "{\"SchemaVersion\":\"0.1.0\",\"Vendor\":\"secrets-engine-shim\",\"Version\":\"v0.0.0\"," +
 				"\"ShortDescription\":\"Docker Pass Secrets Manager Plugin (unofficial shim)\"}\n",
 		},
-		// Helpers cannot store metadata, so the shim rejects it.
+		// The shim rejects metadata because helpers cannot store it.
 		{
 			name: "set with metadata flag", args: []string{"set", "a=b", "--metadata", "k=v"}, rc: 1,
 			err: "metadata is not supported by credential helpers\n",
@@ -284,7 +284,7 @@ func TestDockerPassStoreCommands(t *testing.T) {
 			name: "set with JSON metadata", args: []string{"set", "p6"}, stdin: `{"secret":"v","metadata":{"k":"v"}}`, rc: 1,
 			err: "metadata is not supported by credential helpers\n",
 		},
-		// An unknown command prints help; a flag error exits 125.
+		// An unknown command prints help. Flag errors exit 125.
 		{
 			name: "unknown command", args: []string{"bogus"}, rc: 0,
 			outHas: "Usage:\n  docker pass [flags]\n  docker pass [command]",
@@ -316,7 +316,7 @@ func TestDockerPassStoreCommands(t *testing.T) {
 	runPassSteps(t, env, steps)
 }
 
-// `--config` picks the directory holding credsStore, as for docker.
+// `--config` picks the directory holding `credsStore`, as for docker.
 func TestDockerPassConfigOption(t *testing.T) {
 	env, dockerConfig := passTestEnv(t)
 	noConfig := t.TempDir()

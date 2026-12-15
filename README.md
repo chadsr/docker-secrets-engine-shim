@@ -1,17 +1,17 @@
-# docker-secrets-engine-shim
+# Docker Secrets Engine Shim
 
 [![CI](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/ci.yml/badge.svg)](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/ci.yml)
-[![codecov](https://codecov.io/gh/chadsr/docker-secrets-engine-shim/graph/badge.svg?token=5YTGXDVVJD)](https://codecov.io/gh/chadsr/docker-secrets-engine-shim)
+[![Coverage](https://codecov.io/gh/chadsr/docker-secrets-engine-shim/graph/badge.svg?token=5YTGXDVVJD)](https://codecov.io/gh/chadsr/docker-secrets-engine-shim)
 [![Dependabot](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/dependabot/dependabot-updates/badge.svg)](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/dependabot/dependabot-updates)
 
-An open-source stand-in for Docker's [secrets engine](https://github.com/docker/secrets-engine),
+An open source stand-in for Docker's [secrets engine](https://github.com/docker/secrets-engine),
 built on the official SDK.
 
-Secrets are referenced by `se://NAME`, which keeps secret literals out of Compose files, `.env` files and shell history.
+The `se://NAME` form keeps secret literals out of Compose files, `.env` files and shell history.
 
 ## Prerequisites
 
-- Linux with Docker Engine 29.2+ in rootful mode
+- Linux with Docker Engine 29.2+ running as root
 - A credential helper from [docker-credential-helpers](https://github.com/docker/docker-credential-helpers),
   set as `credsStore` in `~/.docker/config.json`.
 
@@ -23,7 +23,7 @@ From the [AUR](https://aur.archlinux.org/packages/docker-secrets-engine-shim):
 yay -S docker-secrets-engine-shim
 ```
 
-Or from source (Go, version in `go.mod`):
+Or build from source with the Go version in `go.mod`:
 
 ```bash
 make all
@@ -43,8 +43,8 @@ sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/lib/docker/nri-plugins/10-s
 
 ### Enable se:// resolution in containers
 
-Add `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}` to `/etc/docker/daemon.json` by hand
-(create the file if needed), then:
+Add `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}` to `/etc/docker/daemon.json` by hand,
+creating the file if needed:
 
 ```bash
 sudo install -d /etc/docker/nri/conf.d
@@ -70,7 +70,7 @@ rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}"/docker-secrets-engine
 
 ## Usage
 
-Start the daemon (as a user service with the unit from `packaging/systemd/user/`, or in the foreground):
+Start the daemon, in the foreground or as a user service with the unit from `packaging/systemd/user/`:
 
 ```bash
 docker-secrets-engine-shim
@@ -94,13 +94,13 @@ docker pass plugins ls            list plugins
 
 ## How it works
 
-One binary serves three roles, chosen by its file name:
+One binary serves three roles, chosen by its filename:
 
-| File name | Role |
+| Filename | Role |
 |---|---|
 | `docker-secrets-engine-shim` | The daemon, which resolves `se://` references. Run it as a user service. |
-| `docker-pass` | The `docker pass` CLI plugin. |
-| `10-secrets-engine` | The dockerd plugin that resolves `se://` in container environments. |
+| `docker-pass` | The `docker pass` plugin. |
+| `10-secrets-engine` | The Docker daemon plugin that resolves `se://` in container environments. |
 
 ## Security
 
@@ -109,13 +109,13 @@ Only processes running as you or root can ask the daemon to resolve them.
 
 ## Differences from the official engine
 
-- Linux Docker Engine only (for now)
-- Secrets are stored by your Docker credential helper
+- Linux Docker Engine only, for now
+- Your Docker credential helper stores the secrets
 - No plugins support beyond `docker pass`
 - No support for secret metadata
-- Containers with `se://` won't start while the daemon is down, or NRI is not setup
-- Secret values must be text (UTF-8)
-- It's open-source
+- Containers with `se://` won't start while the daemon is down, or NRI is not set up
+- Secret values must be UTF-8 text
+- It's open source
 
 ## Development
 

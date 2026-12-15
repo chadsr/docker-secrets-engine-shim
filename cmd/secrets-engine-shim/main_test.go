@@ -20,7 +20,7 @@ import (
 
 // Child processes are this binary, told apart by argv[0].
 const (
-	testDockerPass = "docker-pass"            // argv[0] when re-exec'd as the CLI, see dockerpass_test.go
+	testDockerPass = "docker-pass"            // argv[0] when re-exec'd as `docker pass`, see dockerpass_test.go
 	testFakeHelper = "docker-credential-fake" // argv[0] when symlinked on PATH as the fake credential helper
 )
 
@@ -64,7 +64,7 @@ func TestDispatch(t *testing.T) {
 	assert.Nil(t, dispatch("bogus-name"))
 }
 
-// The built-in plugin answers from the first request on.
+// The built-in plugin is ready from the first request on.
 func TestRegisterPassPlugin(t *testing.T) {
 	// Point the store at an empty Docker config.
 	t.Setenv("DOCKER_CONFIG", t.TempDir())
@@ -77,7 +77,7 @@ func TestRegisterPassPlugin(t *testing.T) {
 	assert.Equal(t, version, entries[0].Version)
 	assert.Equal(t, "**", entries[0].Pattern.String())
 
-	// Surfaces the store's error, never "no plugin registered".
+	// The resolver reports the store's error, not `no plugin registered`.
 	resolver := &daemon.DaemonResolver{Registry: srv.Registry, Logger: logrus.WithField("component", "test")}
 	req := &resolverv1.GetSecretsRequest{}
 	req.SetPattern("x")

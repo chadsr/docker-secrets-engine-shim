@@ -15,7 +15,7 @@ type PluginEntry struct {
 	Handler resolverv1rpc.ResolverServiceHandler
 }
 
-// Registry holds the registered plugins; safe for concurrent use.
+// Registry holds the registered plugins and is safe for concurrent use.
 type Registry struct {
 	mu      sync.RWMutex
 	plugins map[string]PluginEntry
@@ -54,7 +54,7 @@ func (r *Registry) FindForPattern(pattern secrets.Pattern) (PluginEntry, bool) {
 	return PluginEntry{}, false
 }
 
-// List returns the registered plugins in no particular order.
+// List returns the registered plugins in an unspecified order.
 func (r *Registry) List() []PluginEntry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
