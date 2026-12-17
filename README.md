@@ -4,7 +4,8 @@
 [![Coverage](https://codecov.io/gh/chadsr/docker-secrets-engine-shim/graph/badge.svg?token=5YTGXDVVJD)](https://codecov.io/gh/chadsr/docker-secrets-engine-shim)
 [![Dependabot](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/dependabot/dependabot-updates/badge.svg)](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/dependabot/dependabot-updates)
 
-Unofficial Docker Secrets Engine implementation, via docker-credential-helpers.
+Unofficial [Docker secrets-engine](https://github.com/docker/secrets-engine) implementation,
+via [docker-credential-helpers](https://github.com/docker/docker-credential-helpers).
 
 The `se://NAME` form keeps secret literals out of Compose files, `.env` files and shell history.
 
