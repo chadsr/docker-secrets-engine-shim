@@ -4,29 +4,20 @@ on:
   release:
     types: [published]
 
-permissions:
-  contents: read
-
-env:
-  BIN: docker-secrets-engine-shim
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.release.tag_name }}
   cancel-in-progress: false
 
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: write
       id-token: write
       attestations: write
-    strategy:
-      matrix:
-        goarch: [amd64, arm64]
-    env:
-      GOARCH: ${{ matrix.goarch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,50 +29,37 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - run: |
-          make all
-          d="dist/${BIN}_linux_$GOARCH"
-          mkdir "$d" && mv "dist/$BIN" "$d"
-          cp LICENSE "packaging/systemd/user/$BIN.service" "$d"
-          tar -C dist -czf "$d.tar.gz" "${d#dist/}" && rm -r "$d"
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          install_args: goreleaser
+          cache: false
+
+      - run: goreleaser release --clean --skip=publish
+
+      - name: Install the .deb
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ./dist/*_amd64.deb
+          docker-secrets-engine-shim --version | grep -F "docker-secrets-engine-shim $TAG ("
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+
+      - uses: docker://fedora:45@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c # 45
+        with:
+          entrypoint: /bin/sh
+          args: -c "dnf install -y ./dist/*_amd64.rpm && docker-secrets-engine-shim --version"
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         id: attest
         with:
-          subject-path: dist/${{ env.BIN }}_linux_${{ matrix.goarch }}.tar.gz
-
-      - run: cp "$BUNDLE" "dist/${BIN}_linux_$GOARCH.tar.gz.sigstore.json"
-        env:
-          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist-linux-${{ matrix.goarch }}
-          path: dist/
-          if-no-files-found: error
-
-  upload:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: dist-linux-*
-          path: dist
-          merge-multiple: true
+          subject-checksums: dist/checksums.txt
 
       - run: |
-          cd dist
-          files=()
-          for a in amd64 arm64; do
-            f="${BIN}_linux_$a.tar.gz"
-            sha256sum "$f" > "$f.sha256"
-            files+=("$f" "$f.sha256" "$f.sigstore.json")
-          done
+          cp "$BUNDLE" "dist/${TAG}.sigstore.json"
+          files=(dist/*.tar.gz dist/*.deb dist/*.rpm dist/checksums.txt "dist/${TAG}.sigstore.json")
           gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
           TAG: ${{ github.event.release.tag_name }}

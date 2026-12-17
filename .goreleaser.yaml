@@ -1,0 +1,50 @@
+version: 2
+
+builds:
+  - main: ./cmd/secrets-engine-shim
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+      - -modcacherw
+      - -buildvcs=false
+    ldflags:
+      - -s -w -X main.version=v{{ .Version }} -X main.commit={{ .FullCommit }} -X main.date={{ .CommitDate }}
+
+archives:
+  - wrap_in_directory: true
+    files:
+      - LICENSE
+      - README.md
+      - src: packaging/systemd/user/docker-secrets-engine-shim.service
+        strip_parent: true
+
+nfpms:
+  - formats: [deb, rpm]
+    bindir: /usr/bin
+    maintainer: Ross <9055337+chadsr@users.noreply.github.com>
+    homepage: https://github.com/chadsr/docker-secrets-engine-shim
+    description: Unofficial Docker Secrets Engine implementation, via docker-credential-helpers
+    license: MIT
+    contents:
+      - src: LICENSE
+        dst: /usr/share/licenses/docker-secrets-engine-shim/LICENSE
+      - src: packaging/systemd/user/docker-secrets-engine-shim.service
+        dst: /usr/lib/systemd/user/docker-secrets-engine-shim.service
+      - src: /usr/bin/docker-secrets-engine-shim
+        dst: /usr/libexec/docker/cli-plugins/docker-pass
+        type: "symlink"
+      - src: /usr/bin/docker-secrets-engine-shim
+        dst: /usr/libexec/docker/nri-plugins/10-secrets-engine
+        type: "symlink"
+    conflicts:
+      - docker-secrets-engine
+      - docker-secrets-engine-plugins
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-SNAPSHOT-{{ .ShortCommit }}{{ if .IsGitDirty }}-dirty{{ end }}"
