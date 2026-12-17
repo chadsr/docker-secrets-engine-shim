@@ -4,8 +4,7 @@
 [![Coverage](https://codecov.io/gh/chadsr/docker-secrets-engine-shim/graph/badge.svg?token=5YTGXDVVJD)](https://codecov.io/gh/chadsr/docker-secrets-engine-shim)
 [![Dependabot](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/dependabot/dependabot-updates/badge.svg)](https://github.com/chadsr/docker-secrets-engine-shim/actions/workflows/dependabot/dependabot-updates)
 
-An open source stand-in for Docker's [secrets engine](https://github.com/docker/secrets-engine),
-built on the official SDK.
+Unofficial Docker Secrets Engine implementation, via docker-credential-helpers.
 
 The `se://NAME` form keeps secret literals out of Compose files, `.env` files and shell history.
 
@@ -17,42 +16,62 @@ The `se://NAME` form keeps secret literals out of Compose files, `.env` files an
 
 ## Install
 
-From the [AUR](https://aur.archlinux.org/packages/docker-secrets-engine-shim):
+The `.deb` and `.rpm` conflict with Docker's own `docker-secrets-engine` packages,
+because both daemons listen on the same socket.
+
+> [!NOTE]
+> Release assets come with a build provenance attestation.
+> To check one, run `gh attestation verify <file> --repo chadsr/docker-secrets-engine-shim`.
+
+### Debian, Ubuntu
+
+Install the `.deb` from the [releases page](https://github.com/chadsr/docker-secrets-engine-shim/releases/latest):
+
+```bash
+sudo apt install ./docker-secrets-engine-shim_<version>_linux_amd64.deb
+```
+
+### Fedora, RHEL
+
+Install the `.rpm` from the [releases page](https://github.com/chadsr/docker-secrets-engine-shim/releases/latest):
+
+```bash
+sudo dnf install ./docker-secrets-engine-shim_<version>_linux_amd64.rpm
+```
+
+### Arch
+
+Install the package from the [AUR](https://aur.archlinux.org/packages/docker-secrets-engine-shim):
 
 ```bash
 yay -S docker-secrets-engine-shim
 ```
 
-Or build from source with the Go version in `go.mod`:
+### From source
 
-```bash
-make all
-sudo install -Dm755 dist/docker-secrets-engine-shim /usr/bin/docker-secrets-engine-shim
-sudo install -Dm644 LICENSE /usr/share/licenses/docker-secrets-engine-shim/LICENSE
-mkdir -p ~/.docker/cli-plugins
-ln -sf /usr/bin/docker-secrets-engine-shim ~/.docker/cli-plugins/docker-pass
+See [Development](#development).
 
-# the daemon, as a user service
-install -Dm644 packaging/systemd/user/docker-secrets-engine-shim.service ~/.config/systemd/user/
-systemctl --user daemon-reload && systemctl --user enable --now docker-secrets-engine-shim
+### Set up
 
-# the dockerd plugin is found via nri-opts.plugin-path in daemon.json
-sudo install -d /usr/lib/docker/nri-plugins
-sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/lib/docker/nri-plugins/10-secrets-engine
-```
+1. Start the daemon as a user service:
 
-### Enable se:// resolution in containers
+   ```bash
+   systemctl --user daemon-reload && systemctl --user enable --now docker-secrets-engine-shim
+   ```
 
-Add `"nri-opts": {"enable": true, "plugin-path": "/usr/lib/docker/nri-plugins"}` to `/etc/docker/daemon.json` by hand,
-creating the file if needed:
+2. To resolve `se://` in containers, add `"nri-opts": {"enable": true}` to `/etc/docker/daemon.json` by hand,
+   creating the file if needed.
+   Arch places the daemon plugin under `/usr/lib/docker/nri-plugins`,
+   so also add `"plugin-path": "/usr/lib/docker/nri-plugins"` to `nri-opts`.
+   Then run:
 
-```bash
-sudo install -d /etc/docker/nri/conf.d
-# Run this from your own shell, not root
-echo "uid: ${SUDO_UID:-$(id -u)}" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf
-sudo dockerd --validate --config-file=/etc/docker/daemon.json
-sudo systemctl restart docker   # stops the running containers
-```
+   ```bash
+   sudo install -d /etc/docker/nri/conf.d
+   # Run this from your own shell, not root
+   echo "uid: ${SUDO_UID:-$(id -u)}" | sudo tee /etc/docker/nri/conf.d/10-secrets-engine.conf
+   sudo dockerd --validate --config-file=/etc/docker/daemon.json
+   sudo systemctl restart docker   # stops the running containers
+   ```
 
 ### Uninstall
 
@@ -60,10 +79,12 @@ Remove `nri-opts` from `/etc/docker/daemon.json`, then:
 
 ```bash
 systemctl --user disable --now docker-secrets-engine-shim
-rm -f ~/.config/systemd/user/docker-secrets-engine-shim.service && systemctl --user daemon-reload
+sudo apt remove docker-secrets-engine-shim   # Debian, Ubuntu
+sudo dnf remove docker-secrets-engine-shim   # Fedora, RHEL
+yay -R docker-secrets-engine-shim            # Arch
+
 sudo rm -f /etc/docker/nri/conf.d/10-secrets-engine.conf /usr/lib/docker/nri-plugins/10-secrets-engine
-sudo systemctl restart docker
-sudo rm -f /usr/bin/docker-secrets-engine-shim /usr/share/licenses/docker-secrets-engine-shim/LICENSE
+sudo systemctl restart docker   # stops the running containers
 rm -f ~/.docker/cli-plugins/docker-pass
 rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}"/docker-secrets-engine
 ```
@@ -124,3 +145,18 @@ make test              # unit tests
 make test-integration  # needs pass, gpg, gnome-keyring, dbus and libsecret headers
 hk check --all         # lint and format checks; needs the libsecret headers too
 ```
+
+To build and install from source, you need the Go version in `go.mod` and goreleaser, both installed by `mise install`:
+
+```bash
+make all
+sudo install -Dm755 dist/docker-secrets-engine-shim /usr/bin/docker-secrets-engine-shim
+sudo install -Dm644 LICENSE /usr/share/licenses/docker-secrets-engine-shim/LICENSE
+install -Dm644 packaging/systemd/user/docker-secrets-engine-shim.service ~/.config/systemd/user/
+sudo install -d /usr/libexec/docker/cli-plugins /usr/libexec/docker/nri-plugins
+sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/libexec/docker/cli-plugins/docker-pass
+sudo ln -sf /usr/bin/docker-secrets-engine-shim /usr/libexec/docker/nri-plugins/10-secrets-engine
+```
+
+Then continue with [Set up](#set-up).
+To uninstall, delete these files instead of the package.

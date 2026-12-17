@@ -10,7 +10,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Set by -ldflags -X in the Makefile.
+// Set by -ldflags -X in .goreleaser.yaml.
 var (
 	version = "v0.0.0"
 	commit  = "unknown"
